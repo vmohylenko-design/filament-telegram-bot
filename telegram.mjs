@@ -1,0 +1,50 @@
+import {STATUS} from './orders.mjs';
+export function telegramApi(config,forward=fetch){return async(method,data)=>{
+ if(!config.TELEGRAM_BOT_TOKEN)throw Error('TELEGRAM_TOKEN_MISSING');
+ const r=await forward(`https://api.telegram.org/bot${config.TELEGRAM_BOT_TOKEN}/${method}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(12000)});
+ const result=await r.json();if(!r.ok||!result.ok)throw Error('TELEGRAM_API_FAILED');return result.result;
+};}
+export const isOwner=(user,config)=>Number.isSafeInteger(user?.id)&&String(user.id)===config.TELEGRAM_OWNER_ID;
+export const ownerKeyboard={keyboard:[[{text:'Новые заказы'},{text:'Ожидают оплаты'},{text:'К отправке'}],[{text:'Все заказы'},{text:'Повторить уведомления'}],[{text:'🛍 Відкрити магазин',web_app:{url:'https://filament-vinnytsia-telegram.onrender.com/shop'}}]],resize_keyboard:true};
+export function card(o){
+ const buttons=[],add=(label,action)=>buttons.push({text:label,callback_data:`o:${action}:${o.id}:${o.version}`});
+ if(o.status===STATUS.new)add('Подтвердить','confirm');
+ if(o.status===STATUS.confirmed)add('Оплата получена','pay');
+ if(o.status===STATUS.paid)add('Отправить / указать ТТН','ship');
+ if([STATUS.new,STATUS.confirmed,STATUS.paid].includes(o.status))add('Отменить','cancel');
+ return {text:`${o.id} · ${o.status}\n\n${o.description}\n\nСумма товаров: ${o.total} грн\nПолучатель: ${o.customer}\nТелефон: ${o.phone}\n${o.delivery}: ${o.address}\nКомментарий: ${o.note||'—'}${o.ttn?'\nТТН: '+o.ttn:''}`,reply_markup:{inline_keyboard:buttons.length?[buttons]:[]}};
+}
+export async function ownerUpdate(update,config,store,api){
+ const cb=update.callback_query,m=update.message,user=cb?.from||m?.from,chat=cb?.message?.chat||m?.chat;
+ const input=(m?.text||'').trim();
+ const relevant=cb||['/owner','Новые заказы','Ожидают оплаты','К отправке','Все заказы','Повторить уведомления'].includes(input)||input.startsWith('/ship')||input.startsWith('/order ');
+ if(!relevant)return null;
+ if(!isOwner(user,config)||chat?.type!=='private'||String(chat.id)!==config.TELEGRAM_OWNER_ID){
+  if(cb)await api('answerCallbackQuery',{callback_query_id:cb.id,text:'Нет доступа'});
+  return {ok:true};
+ }
+ if(!config.TELEGRAM_BOT_TOKEN)return {method:'sendMessage',chat_id:chat.id,text:'Меню подготовлено, но TELEGRAM_BOT_TOKEN ещё не настроен на Render.'};
+ const sendCard=async o=>{const c=card(o);for(let start=0;start<c.text.length;start+=3500)await api('sendMessage',{chat_id:chat.id,text:c.text.slice(start,start+3500),...(start+3500>=c.text.length?{reply_markup:c.reply_markup}:{})})};
+ const flush=()=>store.flush((chat_id,text)=>api('sendMessage',{chat_id,text}));
+ if(cb){
+  await api('answerCallbackQuery',{callback_query_id:cb.id});
+  const match=cb.data?.match(/^o:(confirm|pay|ship|cancel):(TG-\d+):(\d+)$/);if(!match)return {ok:true};
+  const [,action,id,v]=match;
+  if(action==='ship')return {method:'sendMessage',chat_id:chat.id,text:`Для отправки введите:\n/ship ${id} ${v} НОМЕР_ТТН\n\nЗамените НОМЕР_ТТН настоящим номером накладной.`};
+  const result=await store.transition(id,action,Number(v));await sendCard(result.order);await flush();return {ok:true};
+ }
+ if(input.startsWith('/order ')){const id=input.slice(7).trim();if(/^TG-\d+$/.test(id))await sendCard(await store.get(id));return {ok:true};}
+ if(input.startsWith('/ship')){
+  const match=input.match(/^\/ship (TG-\d+) (\d+) ([A-Za-z0-9 -]{5,40})$/);
+  if(!match)return {method:'sendMessage',chat_id:chat.id,text:'Нажмите «Отправить / указать ТТН» в карточке заказа и скопируйте команду.'};
+  const result=await store.transition(match[1],'ship',Number(match[2]),match[3]);await sendCard(result.order);await flush();return {ok:true};
+ }
+ if(input==='Повторить уведомления'){await flush();return {method:'sendMessage',chat_id:chat.id,text:'Повторная отправка выполнена. Недоставленные сообщения остаются в очереди таблицы.'};}
+ if(input!=='/owner'){
+  const filter={'Новые заказы':STATUS.new,'Ожидают оплаты':STATUS.confirmed,'К отправке':STATUS.paid}[input];
+  const orders=(await store.list()).filter(o=>!filter||o.status===filter).reverse();
+  for(const o of orders.slice(0,15))await sendCard(o);
+  return {method:'sendMessage',chat_id:chat.id,reply_markup:ownerKeyboard,text:orders.length?`Показано ${Math.min(15,orders.length)} из ${orders.length}. Для любого заказа из таблицы: /order TG-НОМЕР`:'Заказов в этом разделе нет.'};
+ }
+ return {method:'sendMessage',chat_id:chat.id,text:'Меню владельца. Подтверждение резервирует товар. Оплату отмечайте только после проверки поступления денег.',reply_markup:ownerKeyboard};
+}

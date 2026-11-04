@@ -1,0 +1,105 @@
+import {sheetsRequest,readCatalog,validateOrder} from './sheets.mjs';
+import {randomInt} from 'node:crypto';
+export const STATUS={new:'Нове — очікує підтвердження',confirmed:'Очікує оплати',paid:'До відправки',shipped:'Відправлено',cancelled:'Скасовано'};
+const tab='Замовлення Telegram';
+const headers=['ID','Дата UTC','Telegram ID','Username','Одержувач','Телефон','Доставка','Місто / відділення','Товари','Сума, грн','Статус','Коментар','Склад JSON','ТТН','Версія','Сповіщення JSON'];
+const cell=v=>({userEnteredValue:typeof v==='number'?{numberValue:v}:{stringValue:String(v??'')}});
+const write=(sheetId,row,col,values)=>({updateCells:{start:{sheetId,rowIndex:row,columnIndex:col},rows:[{values:values.map(cell)}],fields:'userEnteredValue'}});
+export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
+ const values=async range=>(await request('/values/'+encodeURIComponent(range)+'?valueRenderOption=UNFORMATTED_VALUE')).values||[];
+ const batch=requests=>request(':batchUpdate','POST',{requests});
+ let queue=Promise.resolve();
+ // Unique sheet titles are enforced by Google, including across overlapping deploys.
+ // Never expire a lock automatically: an ambiguous timeout must fail closed.
+ const locked=fn=>{const job=queue.then(async()=>{
+  const lockId=randomInt(100000000,2000000000);
+  try{await batch([{addSheet:{properties:{sheetId:lockId,title:'Telegram · блокування операції',hidden:true,gridProperties:{rowCount:1,columnCount:2}}}},write(lockId,0,0,[new Date().toISOString(),'If stranded: stop service, verify last operation, then delete this lock sheet.'])]);}catch{throw Error('ORDER_LOCK_UNAVAILABLE');}
+  let uncertain=false;
+  const commit=async requests=>{try{return await batch(requests)}catch(e){uncertain=true;throw e}};
+  try{return await fn(commit)}finally{if(!uncertain)await batch([{deleteSheet:{sheetId:lockId}}]);}
+ });queue=job.catch(()=>{});return job};
+ async function metadata(){return (await request('?fields=sheets.properties')).sheets.map(s=>s.properties)}
+ async function ensure(){return locked(async commit=>{
+  const meta=await metadata(),sheet=meta.find(s=>s.title===tab);const requests=[];
+  if(!sheet)throw Error('ORDER_SHEET_MISSING');
+  const old=(await values("'"+tab+"'!A1:L1"))[0];
+  if(!old||headers.slice(0,12).some((h,i)=>h!==old[i]))throw Error('ORDER_HEADER_CHANGED');
+  if(sheet.gridProperties.columnCount<16)requests.push({updateSheetProperties:{properties:{sheetId:sheet.sheetId,gridProperties:{columnCount:16}},fields:'gridProperties.columnCount'}});
+  requests.push(write(sheet.sheetId,0,12,headers.slice(12)));
+  await commit(requests);
+ });}
+ const decode=(r,i)=>({id:r[0],row:i+1,chat:String(r[2]),username:r[3],customer:r[4],phone:r[5],delivery:r[6],address:r[7],description:r[8],total:Number(r[9]),status:r[10],note:r[11]||'',items:r[12]?JSON.parse(r[12]):null,ttn:r[13]||'',version:Number(r[14]||0),outbox:r[15]?JSON.parse(r[15]):[],raw:r});
+ async function list(){return (await values("'"+tab+"'!A2:P10000")).map(decode).filter(x=>x.id)}
+ async function get(id){const all=await list();const matches=all.filter(x=>x.id===id);if(matches.length!==1)throw Error('ORDER_NOT_UNIQUE');return matches[0]}
+ async function save(order,update,owner){return locked(async commit=>{
+  const id='TG-'+update.update_id,all=await list(),old=all.find(x=>x.id===id);if(old)return old;
+  if(all.length>=9900)throw Error('ORDER_STORAGE_FULL');
+  const {items,total}=validateOrder(order,await catalog());
+  const sheet=(await metadata()).find(s=>s.title===tab);
+  const row=Math.max(0,...all.map(x=>x.row))+1;
+  const description=items.map(x=>x.name.replace(/\n/g,' ')+' × '+x.qty+' = '+x.price*x.qty+' грн').join('\n');
+  const outbox=owner?[{chat:String(owner),text:`Новий заказ ${id}, ${total} грн. Откройте /owner.`,key:'owner-new'}]:[];
+  const r=[id,new Date().toISOString(),String(update.message.chat.id),update.message.from?.username||'',order.customer.trim(),order.phone.trim(),order.delivery,order.address.trim(),description,total,STATUS.new,String(order.note||'').slice(0,500),JSON.stringify(items.map(({id,name,price,qty})=>({id,name,price,qty}))), '',0,JSON.stringify(outbox)];
+  await commit([write(sheet.sheetId,row,0,r)]);return decode(r,row-1);
+ });}
+ async function transition(id,action,version,ttn=''){return locked(async commit=>{
+  const order=await get(id);if(order.version!==version)return {order,changed:false};
+  const next=nextStatus(order.status,action);
+  if(!next)return {order,changed:false};
+  if(action==='ship'&&!/^[A-Za-z0-9 -]{5,40}$/.test(ttn))throw Error('Вкажіть коректну ТТН (5–40 символів).');
+  const meta=await metadata(),os=meta.find(s=>s.title===tab),ss=meta.find(s=>s.title==='Продажи');
+  const requests=[];
+  if(action==='confirm'){
+   const rows=await catalog();order.items=order.items||parseLegacy(order,rows);
+   for(const item of order.items){const p=rows.find(p=>p.id===item.id&&p.name===item.name);if(!p||p.stock<item.qty)throw Error('Недостатньо товару: '+item.name);}
+  }
+  if(order.items && (action==='confirm'||[STATUS.confirmed,STATUS.paid].includes(order.status))){
+   if(!ss)throw Error('ORDER_SALES_MISSING');
+   const sales=await values("'Продажи'!A5:Q506");
+   if(sales[0]?.[1]!=='№ заказа'||sales[0]?.[6]!=='Статус')throw Error('ORDER_SALES_HEADER_CHANGED');
+   const existing=sales.map((r,i)=>({r,row:i+4})).filter(x=>String(x.r[1])===id);
+   if(action==='confirm'){
+    if(existing.length)throw Error('ORDER_SALES_CONFLICT');
+    const free=[];for(let row=5;row<506;row++){const r=sales[row-4]||[];if([0,1,2,3,4,6,7,8,9,13].every(i=>r[i]===undefined||r[i]==='')&&r[11]!==true)free.push(row);}
+    if(free.length<order.items.length)throw Error('ORDER_SALES_FULL');
+    order.items.forEach((item,i)=>{
+     const row=free[i];
+     requests.push(write(ss.sheetId,row,0,[Math.floor(Date.now()/86400000)+25569,id,item.name.replace(/\n/g,' · '),item.qty,item.price]));
+     requests.push(write(ss.sheetId,row,6,['Зарезервирован','Telegram: '+id,order.customer+' '+order.phone,'Telegram']));
+    });
+   }else{
+    if(existing.length!==order.items.length||order.items.some(item=>existing.filter(x=>x.r[2]===item.name.replace(/\n/g,' · ')&&Number(x.r[3])===item.qty&&x.r[6]==='Зарезервирован').length!==1))throw Error('ORDER_SALES_CHANGED_MANUALLY');
+    if(action==='ship'||action==='cancel')for(const x of existing)requests.push(write(ss.sheetId,x.row,6,[action==='ship'?'Отправлен':'Отменён']));
+   }
+  }
+  const text=action==='confirm'?`Замовлення ${id} підтверджено. Товар зарезервовано. Сума товарів: ${order.total} грн. Умови доставки та оплати погоджуються з продавцем. Не переказуйте кошти без узгоджених реквізитів.`:action==='pay'?`Продавець підтвердив оплату замовлення ${id}. Замовлення готується до відправки.`:action==='ship'?`Замовлення ${id} відправлено. ${order.delivery}. ТТН: ${ttn}`:`Замовлення ${id} скасовано. Резерв звільнено. Якщо ви вже оплачували, зв’яжіться з продавцем щодо повернення.`;
+  const outbox=[...order.outbox,{chat:order.chat,text,key:`${id}:${order.version+1}`}];
+  requests.push(write(os.sheetId,order.row,10,[next,order.note,order.items?JSON.stringify(order.items):'',ttn||order.ttn,order.version+1,JSON.stringify(outbox)]));
+  await commit(requests);return {order:{...order,status:next,version:order.version+1,ttn:ttn||order.ttn,outbox},changed:true};
+ });}
+ async function flush(send){return locked(async commit=>{
+  const all=await list(),os=(await metadata()).find(s=>s.title===tab);
+  for(const o of all){if(!o.outbox.length)continue;const pending=[];
+   for(const m of o.outbox){try{await send(m.chat,m.text)}catch{pending.push(m)}}
+   if(pending.length!==o.outbox.length)await commit([write(os.sheetId,o.row,15,[JSON.stringify(pending)])]);
+  }
+ });}
+ return {ensure,list,get,save,transition,flush};
+}
+export function nextStatus(status,action){
+ if(action==='confirm'&&status===STATUS.new)return STATUS.confirmed;
+ if(action==='pay'&&status===STATUS.confirmed)return STATUS.paid;
+ if(action==='ship'&&status===STATUS.paid)return STATUS.shipped;
+ if(action==='cancel'&&[STATUS.new,STATUS.confirmed,STATUS.paid].includes(status))return STATUS.cancelled;
+ return null;
+}
+export function parseLegacy(order,catalog){
+ const items=order.description.split('\n').map(line=>{
+  const m=line.match(/^(.*) × (\d+) = (\d+(?:\.\d+)?) грн$/);if(!m)throw Error('ORDER_LEGACY_INVALID');
+  const matches=catalog.filter(p=>p.name.replace(/\n/g,' ')===m[1]);if(matches.length!==1)throw Error('ORDER_LEGACY_AMBIGUOUS');
+  const qty=Number(m[2]),price=Number(m[3])/qty;if(!Number.isSafeInteger(qty)||qty<1||!Number.isFinite(price)||price<=0)throw Error('ORDER_LEGACY_INVALID');
+  return {id:matches[0].id,name:matches[0].name,qty,price};
+ });
+ if(new Set(items.map(x=>x.id)).size!==items.length||Math.abs(items.reduce((a,x)=>a+x.qty*x.price,0)-order.total)>0.005)throw Error('ORDER_LEGACY_TOTAL');return items;
+}
+export const orderStore=createOrderStore();

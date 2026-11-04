@@ -1,13 +1,16 @@
 import {readFile} from 'node:fs/promises';
 import http from 'node:http';
-import {readCatalog,catalogReply,ensureOrders,saveOrder} from './sheets.mjs';
+import {readCatalog,catalogReply} from './sheets.mjs';
+import {orderStore} from './orders.mjs';
+import {telegramApi,ownerUpdate,isOwner,ownerKeyboard} from './telegram.mjs';
 import { timingSafeEqual } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
 function matches(a,b){if(typeof a!=='string'||typeof b!=='string')return false;const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y)}
 let catalogCache=null,catalogUntil=0,catalogPending=null;
 async function publicCatalog(){if(catalogCache&&Date.now()<catalogUntil)return catalogCache;if(!catalogPending)catalogPending=readCatalog().then(r=>{catalogCache=r;catalogUntil=Date.now()+15000;return r}).finally(()=>{catalogPending=null});return catalogPending}
-export function createServer(config=process.env,forward=fetch){
+export function createServer(config=process.env,forward=fetch,store=orderStore){
+ const api=telegramApi(config,forward);
  const ready=Boolean(config.TELEGRAM_WEBHOOK_SECRET);
  return http.createServer(async(req,res)=>{
   const reply=(status,data)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(data))};
@@ -23,11 +26,12 @@ export function createServer(config=process.env,forward=fetch){
    const body=Buffer.concat(chunks).toString('utf8');let update;
    try{update=JSON.parse(body)}catch{return reply(400,{error:'Invalid JSON'})}
    if(!Number.isSafeInteger(update?.update_id)||update.update_id<0)return reply(400,{error:'Invalid update'});
+   try{const ownerReply=await ownerUpdate(update,config,store,api);if(ownerReply)return reply(200,ownerReply)}catch(e){console.error('OWNER_OPERATION_FAILED');return reply(200,{method:'sendMessage',chat_id:update.callback_query?.message?.chat?.id||update.message?.chat?.id,text:/^(ORDER_|GOOGLE_|TELEGRAM_)/.test(e.message)?'Операция не подтверждена. Откройте список заказов заново. При повторении ошибки проверьте журнал сервиса.':e.message})}
    const chat=update.message?.chat;
    if(!chat||chat.type!=='private')return reply(200,{ok:true});
    if(update.message.web_app_data){
     try{let order;try{order=JSON.parse(update.message.web_app_data.data)}catch{return reply(200,{method:'sendMessage',chat_id:chat.id,text:'Не вдалося прочитати замовлення. Відкрийте магазин знову.'})}
-     const result=await saveOrder(order,update);return reply(200,{method:'sendMessage',chat_id:chat.id,text:`Заявку ${result.id} збережено.${result.total?' Сума товарів: '+result.total+' грн.':''}\nПродавець має підтвердити наявність, доставку й оплату. Автоматичного резерву немає. Передоплату поки не переказуйте.`});
+     const result=await store.save(order,update,config.TELEGRAM_OWNER_ID);if(config.TELEGRAM_BOT_TOKEN)store.flush((chat_id,text)=>api('sendMessage',{chat_id,text})).catch(()=>console.error('NOTIFICATION_PENDING'));return reply(200,{method:'sendMessage',chat_id:chat.id,text:`Заявку ${result.id} збережено.${result.total?' Сума товарів: '+result.total+' грн.':''}\nПродавець має підтвердити замовлення. Товар резервується після підтвердження. Передоплату поки не переказуйте.`});
     }catch(e){if(/GOOGLE_|ORDER_|SHEET_|CATALOG_/.test(e.message)){console.error('ORDER_SAVE_FAILED');return reply(503,{error:'Order storage unavailable'})}return reply(200,{method:'sendMessage',chat_id:chat.id,text:e.message||'Перевірте замовлення.'})}
    }
    const input=(update.message.text||'').trim();
@@ -35,8 +39,26 @@ export function createServer(config=process.env,forward=fetch){
     try{const rows=await readCatalog();return reply(200,{method:'sendMessage',chat_id:chat.id,text:catalogReply(rows,['📦 Наявність','/catalog'].includes(input)?'':input)})}
     catch(e){console.error('CATALOG_UNAVAILABLE',/^GOOGLE_|^SHEET_|^CATALOG_/.test(e.message)?e.message:'CONNECTION_FAILED');return reply(200,{method:'sendMessage',chat_id:chat.id,text:'Не вдалося перевірити актуальний склад. Спробуйте пізніше. Замовлення не створено.'})}
    }
-   return reply(200,{method:'sendMessage',chat_id:chat.id,reply_markup:{keyboard:[[{text:'🛍 Відкрити магазин',web_app:{url:'https://filament-vinnytsia-telegram.onrender.com/shop'}}]],resize_keyboard:true},text:'Вітаємо у Філамент Вінниця! Натисніть «🛍 Відкрити магазин»: оберіть філамент, додайте до кошика та заповніть доставку.'});
+   return reply(200,{method:'sendMessage',chat_id:chat.id,reply_markup:isOwner(update.message.from,config)?ownerKeyboard:{keyboard:[[{text:'🛍 Відкрити магазин',web_app:{url:'https://filament-vinnytsia-telegram.onrender.com/shop'}}]],resize_keyboard:true},text:'Вітаємо у Філамент Вінниця! Натисніть «🛍 Відкрити магазин»: оберіть філамент, додайте до кошика та заповніть доставку.'});
   }catch{return reply(503,{error:'Processing unavailable'})}
  });
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const port=Number(process.env.PORT||10000);const server=createServer();server.listen(port,'0.0.0.0');ensureOrders().then(()=>console.info('ORDER_STORAGE_OK')).catch(()=>console.error('ORDER_STORAGE_UNAVAILABLE'));readCatalog().then(rows=>console.info('GOOGLE_CATALOG_OK rows='+rows.length)).catch(e=>console.error('GOOGLE_CATALOG_CHECK',/^GOOGLE_|^SHEET_|^CATALOG_/.test(e.message)?e.message:'CONNECTION_FAILED'));process.on('SIGTERM',()=>{server.close();setTimeout(()=>process.exit(0),25000).unref()})}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ const server=createServer(),port=Number(process.env.PORT||10000);
+ await orderStore.ensure();
+ server.listen(port,'0.0.0.0');console.info('ORDER_STORAGE_OK');
+ if(process.env.TELEGRAM_BOT_TOKEN){
+  const api=telegramApi(process.env);
+  try{
+   const me=await api('getMe',{});if(me.username!=='FilamentVinnytsiaShopBot')throw Error('WRONG_BOT');
+   await api('setWebhook',{url:'https://filament-vinnytsia-telegram.onrender.com/telegram/webhook',secret_token:process.env.TELEGRAM_WEBHOOK_SECRET,allowed_updates:['message','callback_query'],max_connections:1,drop_pending_updates:false});
+   const info=await api('getWebhookInfo',{});
+   if(!info.allowed_updates?.includes('callback_query'))throw Error('WEBHOOK_NOT_VERIFIED');
+   console.info(process.env.TELEGRAM_OWNER_ID?'TELEGRAM_OWNER_MENU_READY':'TELEGRAM_OWNER_ID_MISSING');
+   const flush=()=>orderStore.flush((chat_id,text)=>api('sendMessage',{chat_id,text})).catch(()=>console.error('NOTIFICATION_PENDING'));
+   await flush();setInterval(flush,60000).unref();
+  }catch{console.error('TELEGRAM_SETUP_FAILED')}
+ }else console.error('TELEGRAM_TOKEN_MISSING');
+ readCatalog().then(rows=>console.info('GOOGLE_CATALOG_OK rows='+rows.length)).catch(()=>console.error('GOOGLE_CATALOG_CHECK_FAILED'));
+ process.on('SIGTERM',()=>{server.close();setTimeout(()=>process.exit(0),25000).unref()});
+}
