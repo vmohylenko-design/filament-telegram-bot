@@ -9,13 +9,22 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
  const values=async range=>(await request('/values/'+encodeURIComponent(range)+'?valueRenderOption=UNFORMATTED_VALUE')).values||[];
  const batch=requests=>request(':batchUpdate','POST',{requests});
  let queue=Promise.resolve();
- // Unique sheet titles are enforced by Google, including across overlapping deploys.
- // Never expire a lock automatically: an ambiguous timeout must fail closed.
+ // Each commit touches its own lock sheet in the same atomic batch as the sale.
+ const lockTitle='Telegram · блокування операції';
  const locked=fn=>{const job=queue.then(async()=>{
   const lockId=randomInt(100000000,2000000000);
-  try{await batch([{addSheet:{properties:{sheetId:lockId,title:'Telegram · блокування операції',hidden:true,gridProperties:{rowCount:1,columnCount:2}}}},write(lockId,0,0,[new Date().toISOString(),'If stranded: stop service, verify last operation, then delete this lock sheet.'])]);}catch{throw Error('ORDER_LOCK_UNAVAILABLE');}
+  const marker='lease-v2';
+  const stamp=()=>write(lockId,0,0,[new Date().toISOString(),marker]);
+  const acquire=[{addSheet:{properties:{sheetId:lockId,title:lockTitle,hidden:true,gridProperties:{rowCount:1,columnCount:2}}}},stamp()];
+  try{await batch(acquire)}catch{
+   const previous=(await metadata()).find(s=>s.title===lockTitle);
+   if(!previous)throw Error('ORDER_LOCK_UNAVAILABLE');
+   const [time,kind]=(await values("'"+lockTitle+"'!A1:B1"))[0]||[];
+   if(kind!==marker||!(Date.now()-Date.parse(time)>600000))throw Error('ORDER_LOCK_UNAVAILABLE');
+   await batch([{deleteSheet:{sheetId:previous.sheetId}},...acquire]);
+  }
   let uncertain=false;
-  const commit=async requests=>{try{return await batch(requests)}catch(e){uncertain=true;throw e}};
+  const commit=async requests=>{try{return await batch([stamp(),...requests])}catch(e){uncertain=true;throw e}};
   try{return await fn(commit)}finally{if(!uncertain)await batch([{deleteSheet:{sheetId:lockId}}]);}
  });queue=job.catch(()=>{});return job};
  async function metadata(){return (await request('?fields=sheets.properties')).sheets.map(s=>s.properties)}
@@ -34,17 +43,17 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
  const decode=(r,i)=>({id:r[0],row:i+1,chat:String(r[2]),username:r[3],customer:r[4],phone:r[5],delivery:r[6],address:r[7],description:r[8],total:Number(r[9]),status:r[10],note:r[11]||'',items:r[12]?JSON.parse(r[12]):null,ttn:r[13]||'',version:Number(r[14]||0),outbox:r[15]?JSON.parse(r[15]):[],raw:r});
  async function list(){return (await values("'"+tab+"'!A2:P10000")).map(decode).filter(x=>x.id)}
  async function get(id){const all=await list();const matches=all.filter(x=>x.id===id);if(matches.length!==1)throw Error('ORDER_NOT_UNIQUE');return matches[0]}
- async function salesGrid(){
-  const sales=await values("'Продажи'!A5:S506");
+ async function salesGrid(limit){
+  const sales=await values("'Продажи'!A5:S"+limit);
   const h=sales[0]||[];
   if(h[1]!=='№ заказа'||h[6]!=='Статус'||h[9]!=='№ ТТН'||h[10]!=='Платформа'||h[12]!=='Деньги получены ✓')throw Error('ORDER_SALES_HEADER_CHANGED');
   return sales;
  }
- function reserve(sheet,sales,id,items,order){
+ function reserve(sheet,sales,id,items,order,limit){
   const buyer=[order.customer.trim()+' '+order.phone.trim(),order.delivery+' · '+order.address.trim(),order.note].filter(Boolean).join('\n');
   const used=sales.slice(1).map((r,i)=>({r,row:i+5})).filter(({r})=>r&&[0,1,2,3,4,6,7,8,9,10].some(i=>r[i]!=null&&r[i]!==''));
   const first=(used.at(-1)?.row??4)+1;
-  if(first+items.length>506)throw Error('ORDER_SALES_FULL');
+  if(first+items.length>limit)throw Error('ORDER_SALES_FULL');
   const number=1+Math.max(0,...used.map(({r})=>/^\d+$/.test(r[1])?Number(r[1]):0));
   return items.flatMap((item,i)=>[
    write(sheet,first+i,0,[Math.floor(Date.now()/86400000)+25569,number,item.name.replace(/\n/g,' · '),item.qty,item.price]),
@@ -68,7 +77,9 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
   if(all.length>=9900)throw Error('ORDER_STORAGE_FULL');
   const {items,total}=validateOrder(order,await catalog());
   const meta=await metadata(),sheet=meta.find(s=>s.title===tab);
-  const reservations=reserve(meta.find(s=>s.title==="Продажи").sheetId,await salesGrid(),id,items,order);
+  const salesSheet=meta.find(s=>s.title==="Продажи");
+  const limit=(salesSheet.gridProperties?.rowCount||507)-1;
+  const reservations=reserve(salesSheet.sheetId,await salesGrid(limit),id,items,order,limit);
   const row=Math.max(0,...all.map(x=>x.row))+1;
   const description=items.map(x=>x.name.replace(/\n/g,' ')+' × '+x.qty+' = '+x.price*x.qty+' грн').join('\n');
   const outbox=owner?[{chat:String(owner),text:`Новий заказ ${id}, ${total} грн. Откройте /owner.`,key:'owner-new'}]:[];
@@ -89,11 +100,12 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
   }
   if(order.items && (action==='confirm'||[STATUS.confirmed,STATUS.review,STATUS.paid].includes(order.status))){
    if(!ss)throw Error('ORDER_SALES_MISSING');
-   const sales=await salesGrid();
+   const limit=(ss.gridProperties?.rowCount||507)-1;
+   const sales=await salesGrid(limit);
    const existing=sales.map((r,i)=>({r,row:i+4})).filter(x=>String(x.r[1])===id||x.r[7]==='Telegram: '+id);
    if(action==='confirm'){
     if(existing.length)throw Error('ORDER_SALES_CONFLICT');
-    requests.push(...reserve(ss.sheetId,sales,id,order.items,order));
+    requests.push(...reserve(ss.sheetId,sales,id,order.items,order,limit));
    }else{
     if(existing.length!==order.items.length||order.items.some(item=>existing.filter(x=>x.r[2]===item.name.replace(/\n/g,' · ')&&Number(x.r[3])===item.qty&&x.r[6]==='Зарезервирован').length!==1))throw Error('ORDER_SALES_CHANGED_MANUALLY');
     if(action==='ship')for(const x of existing)requests.push(write(ss.sheetId,x.row,9,[ttn]));
