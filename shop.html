@@ -13,6 +13,19 @@
 .phone-row select {padding-inline:6px}
 .visual img {width:100%;height:100%;object-fit:contain;min-height:0;border-radius:12px;background:white}
 .visual:has(img) {grid-template-rows:minmax(0,1fr)}
+
+:root{color:#20283c;background:#f4f4fa}
+header{background:radial-gradient(ellipse at 94% 0%,#543e85,transparent 58%),linear-gradient(115deg,#182637,#124c52)}
+header small{color:#a6f1cd}header p{color:#e2eceb}
+.chips button{background:#e8e4f6;color:#423466}
+.chips .active{background:#493673;color:white}
+.card{border-color:#dfe0ea;box-shadow:0 3px 12px #29214e0a}
+.primary{background:#12634e;color:white}
+.footer .primary{background:#a9efc8;color:#123e34;font-weight:700}
+.price{color:#28304f}.panel{background:#f8f8fc;overscroll-behavior:contain}
+.overlay{overscroll-behavior:none;z-index:10}
+html.cart-open{overflow:hidden;overscroll-behavior:none}
+html.cart-open body{position:fixed;left:0;right:0;overflow:hidden}
 </style>
 <header><div><small>BAMBU LAB · ВІННИЦЯ</small><h1>Пластик для ваших ідей</h1><p>Оберіть матеріал, колір і упаковку.</p></div></header><main><input id="search" aria-label="Пошук" placeholder="Знайти колір або код…"><div class="chips" id="materials"></div><div class="filters"><select id="series" aria-label="Серія філаменту"><option value="">Усі серії</option></select><select id="pack" aria-label="Упаковка"><option value="all">Усі упаковки</option><option value="spool">З котушкою</option><option value="refill">Без котушки</option></select><select id="availability" aria-label="Наявність"><option value="stock">Є в наявності</option><option value="all">Усі, включно з тими, що в дорозі</option></select></div><div id="loading" class="visual" aria-hidden="true" style="display:flex;justify-content:center;gap:14px"><i class="spool" style="--color:#559f90"></i><i class="spool" style="--color:#eab64d"></i><i class="spool" style="--color:#c77585"></i></div><p id="status" role="status">Завантажуємо актуальний склад…</p><div class="grid" id="products"></div><p class="muted">Доставку оплачує одержувач за тарифами перевізника.</p></main><div class="footer"><button class="primary" id="openCart"><span>Кошик · <b id="count">0</b></span><strong id="sum">0 ₴ →</strong></button></div>
 <div class="overlay" id="overlay" hidden><section class="panel" role="dialog" aria-modal="true" aria-label="Кошик"><div class="top"><h2 id="panelTitle">Ваш кошик</h2><button id="close" aria-label="Закрити">✕</button></div><div id="cart"></div><div class="total"><span>Разом</span><strong id="cartSum"></strong></div><p class="muted">Без вартості доставки. Ціну та залишок перевіримо під час надсилання.</p><button class="primary full" id="checkout">Перейти до оформлення →</button><form id="form" hidden><h2>Куди відправити?</h2><p class="muted"><span class="required">*</span> Обов’язкові поля</p><label><span>Прізвище <span class="required" aria-hidden="true">*</span></span><input name="surname" required maxlength="80" autocomplete="family-name"></label><label><span>Ім’я <span class="required" aria-hidden="true">*</span></span><input name="givenName" required maxlength="80" autocomplete="given-name"></label><label>По батькові<input name="patronymic" maxlength="60" autocomplete="additional-name" aria-describedby="patronymicHint"><small id="patronymicHint" class="muted">Заповніть лише для адресної доставки кур’єром.</small></label><div><label for="phone"><span>Телефон <span class="required" aria-hidden="true">*</span></span></label>
@@ -39,7 +52,29 @@ function render(){const q=$('search').value.toLowerCase().trim();const shown=pro
 function renderCart(){$('cart').innerHTML=lines().map(p=>`<div class="line"><strong>${esc(p.name)}</strong><div class="stepper"><button type="button" data-minus="${p.id}" aria-label="Зменшити кількість">−</button><b>${p.qty}</b><button type="button" data-plus="${p.id}" ${p.qty>=p.stock?'disabled':''} aria-label="Збільшити кількість">+</button><span>${money(p.qty*p.price)}</span></div></div>`).join('')||'<p>Кошик поки порожній. Оберіть філамент у каталозі.</p>';$('cartSum').textContent=money(total());$('checkout').disabled=!lines().length;if(!lines().length)$('form').hidden=true;}
 $('products').onclick=e=>{const b=e.target.closest('[data-add]');if(b)change(b.dataset.add,1)};$('cart').onclick=e=>{const b=e.target.closest('button');if(b)change(b.dataset.plus||b.dataset.minus,b.dataset.plus?1:-1)};
 $('series').onchange=render;$('search').oninput=render;$('pack').onchange=render;$('availability').onchange=render;$('materials').onclick=e=>{const b=e.target.closest('button');if(b){material=b.textContent;updateSeries();document.querySelectorAll('#materials button').forEach(x=>x.classList.toggle('active',x===b));render()}};
-$('openCart').onclick=()=>{$('overlay').hidden=false;renderCart();$('close').focus()};$('close').onclick=()=>{$('overlay').hidden=true;$('openCart').focus()};document.onkeydown=e=>{if(e.key==='Escape')$('close').click()};$('checkout').onclick=()=>{$('form').hidden=false;$('form').scrollIntoView({behavior:'smooth'})};
+let catalogScroll=0;
+const background=document.querySelectorAll('header,main,.footer');
+$('openCart').onclick=()=>{
+ if(!$('overlay').hidden)return;
+ catalogScroll=window.scrollY;
+ document.body.style.top=-catalogScroll+'px';
+ document.documentElement.classList.add('cart-open');
+ for(const section of background)section.inert=true;
+ $('overlay').hidden=false;
+ renderCart();
+ $('close').focus({preventScroll:true});
+};
+$('close').onclick=()=>{
+ if($('overlay').hidden)return;
+ $('overlay').hidden=true;
+ for(const section of background)section.inert=false;
+ document.documentElement.classList.remove('cart-open');
+ document.body.style.top='';
+ window.scrollTo(0,catalogScroll);
+ $('openCart').focus({preventScroll:true});
+};
+document.onkeydown=e=>{if(e.key==='Escape')$('close').click()};
+$('checkout').onclick=()=>{$('form').hidden=false;$('form').scrollIntoView({behavior:'smooth'})};
 $('form').elements.payer.onchange=e=>{
  const company=e.target.value==='company';
  $('companyFields').hidden=!company;
