@@ -49,17 +49,23 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
   if(h[1]!=='№ заказа'||h[6]!=='Статус'||h[9]!=='№ ТТН'||h[10]!=='Платформа'||h[12]!=='Деньги получены ✓')throw Error('ORDER_SALES_HEADER_CHANGED');
   return sales;
  }
+ function extendSales(sheetId,limit,count){
+  const range=(startRowIndex,endRowIndex,startColumnIndex,endColumnIndex)=>({sheetId,startRowIndex,endRowIndex,startColumnIndex,endColumnIndex});
+  const copy=(a,b,pasteType)=>({copyPaste:{source:range(limit+count,limit+count+1,a,b),destination:range(limit,limit+count,a,b),pasteType}});
+  return [{insertDimension:{range:{sheetId,dimension:'ROWS',startIndex:limit,endIndex:limit+count},inheritFromBefore:true}},
+   copy(0,19,'PASTE_FORMAT'),copy(0,19,'PASTE_DATA_VALIDATION'),...[[4,6],[11,12],[13,14],[16,19]].map(([a,b])=>copy(a,b,'PASTE_FORMULA'))];
+ }
  function reserve(sheet,sales,id,items,order,limit){
   const buyer=[order.customer.trim()+' '+order.phone.trim(),order.delivery+' · '+order.address.trim(),order.note].filter(Boolean).join('\n');
   const used=sales.slice(1).map((r,i)=>({r,row:i+5})).filter(({r})=>r&&[0,1,2,3,4,6,7,8,9,10].some(i=>r[i]!=null&&r[i]!==''));
   const first=(used.at(-1)?.row??4)+1;
-  if(first+items.length>limit)throw Error('ORDER_SALES_FULL');
+  const growth=first+items.length+30>limit?extendSales(sheet,limit,200):[];
   const number=1+Math.max(0,...used.map(({r})=>/^\d+$/.test(r[1])?Number(r[1]):0));
-  return items.flatMap((item,i)=>[
+  return growth.concat(items.flatMap((item,i)=>[
    write(sheet,first+i,0,[Math.floor(Date.now()/86400000)+25569,number,item.name.replace(/\n/g,' · '),item.qty,item.price]),
    write(sheet,first+i,6,['Зарезервирован','Telegram: '+id,buyer]),
    write(sheet,first+i,10,['Telegram'])
-  ]);
+  ]));
  }
  async function paymentDetails(payer){
   const rows=await values("'Реквізити Telegram'!A1:B8");
