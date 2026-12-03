@@ -53,3 +53,13 @@ test('forged owner callback and group chat cannot read or mutate orders',async()
  await ownerUpdate({message:{from:{id:9},chat:{id:9,type:'group'},text:'/owner'}},config,store,api);
  const menu=await ownerUpdate({message:{from:{id:9},chat:{id:9,type:'private'},text:'/owner'}},config,{},api);assert.equal(menu.reply_markup.keyboard[0][0].text,'Новые заказы');
 });
+test('buyer report requires matching chat and keeps stock reserved until seller decides',async()=>{
+ const f=fixture(),o=await f.store.save(input,update(22));
+ await assert.rejects(f.store.transition(o.id,'report',0,'',999,'9'),/ACCESS_DENIED/);
+ await f.store.transition(o.id,'report',0,'',123,'9');
+ assert.equal((await f.store.get(o.id)).status,STATUS.review);
+ assert.equal((await f.store.transition(o.id,'report',0,'',123,'9')).changed,false);
+ assert.equal((await f.catalog())[0].stock,1);
+ await f.store.transition(o.id,'cancel',1);
+ assert.equal((await f.catalog())[0].stock,2);
+});
