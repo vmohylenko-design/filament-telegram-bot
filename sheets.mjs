@@ -41,5 +41,5 @@ export function catalogReply(items,query){
  if(!found.length)return 'За цим запитом доступних позицій не знайдено. Спробуйте назву англійською або код кольору, наприклад: PLA Matte або 10101.';
  const lines=found.slice(0,15).map(x=>`${x.name.replace(/\n/g,' · ')}\n${x.price===null?'Ціна уточнюється':x.price+' грн/кг'} · Доступно: ${x.stock} шт.`);
  let text=lines.join('\n\n');if(text.length>3700)text=text.slice(0,text.lastIndexOf('\n\n',3700));
- return text+`\n\nЗнайдено: ${found.length}. Для точнішого пошуку введіть матеріал або код кольору.\nОформлення замовлень ще налаштовується.`;
+ return text+`\n\nЗнайдено: ${found.length}. Для точнішого пошуку введіть матеріал або код кольору.\nЩоб замовити, надішліть /start і натисніть «🛍 Відкрити магазин».`;
 }
