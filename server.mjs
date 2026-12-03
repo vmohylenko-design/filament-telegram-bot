@@ -6,6 +6,14 @@ import {telegramApi,ownerUpdate,isOwner,ownerKeyboard} from './telegram.mjs';
 import { timingSafeEqual } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
+function paymentMessage(order,details){
+ const products=order.items.map(item=>{
+  const name=item.name.replace(/\s*\n\s*/g,' ').replace('С катушкой','З котушкою').replace('Без катушки','Без котушки');
+  return name+'\n'+item.qty+' шт. × '+item.price+' грн = '+(item.qty*item.price).toFixed(2).replace(/\.00$/,'')+' грн';
+ });
+ const payment=details.replace(/^Картка ФОП: ([^\n]+)\n/,'Зробити оплату можна на картку ФОП monobank за номером:\n$1\n\nАбо за реквізитами:\n');
+ return ['Замовлення '+order.id+' зарезервовано.',products.join('\n\n'),'Разом до сплати: '+order.total+' грн',payment,'Після переказу натисніть «Я оплатив».','Призначення платежу: '+order.id].join('\n\n');
+}
 function matches(a,b){if(typeof a!=='string'||typeof b!=='string')return false;const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y)}
 let catalogCache=null,catalogUntil=0,catalogPending=null;
 async function publicCatalog(){if(catalogCache&&Date.now()<catalogUntil)return catalogCache;if(!catalogPending)catalogPending=readCatalog().then(r=>{catalogCache=r;catalogUntil=Date.now()+15000;return r}).finally(()=>{catalogPending=null});return catalogPending}
@@ -35,7 +43,7 @@ export function createServer(config=process.env,forward=fetch,store=orderStore){
       if(typeof order.companyName!=='string'||!order.companyName.trim()||order.companyName.length>120||!/^\d{8}$/.test(order.companyCode))throw Error('Перевірте назву організації та код ЄДРПОУ.');
       order.note=['Юридична особа: '+order.companyName.trim()+' · ЄДРПОУ '+order.companyCode,order.note].filter(Boolean).join('\n');
      }else{order.note=['Фізична особа',order.note].filter(Boolean).join('\n');}
-     const details=await store.paymentDetails(order.payer);const result=await store.save(order,update,config.TELEGRAM_OWNER_ID);if(config.TELEGRAM_BOT_TOKEN)store.flush((chat_id,text)=>api('sendMessage',{chat_id,text})).catch(()=>console.error('NOTIFICATION_PENDING'));return reply(200,{method:'sendMessage',chat_id:chat.id,text:result.status==='Очікує оплати'?`Замовлення ${result.id} зарезервовано.\nСума: ${result.total} грн\n\n${details}\nПризначення платежу: Оплата за філамент, замовлення ${result.id}.\n\nПісля переказу натисніть «Я оплатив».`:`Замовлення ${result.id}: ${result.status}`,...(result.status==='Очікує оплати'?{reply_markup:{inline_keyboard:[[{text:'Я оплатив',callback_data:`buyer-paid:${result.id}:${result.version}`}]]}}:{})});
+     const details=await store.paymentDetails(order.payer);const result=await store.save(order,update,config.TELEGRAM_OWNER_ID);if(config.TELEGRAM_BOT_TOKEN)store.flush((chat_id,text)=>api('sendMessage',{chat_id,text})).catch(()=>console.error('NOTIFICATION_PENDING'));return reply(200,{method:'sendMessage',chat_id:chat.id,text:result.status==='Очікує оплати'?paymentMessage(result,details):`Замовлення ${result.id}: ${result.status}`,...(result.status==='Очікує оплати'?{reply_markup:{inline_keyboard:[[{text:'Я оплатив',callback_data:`buyer-paid:${result.id}:${result.version}`}]]}}:{})});
     }catch(e){if(/GOOGLE_|ORDER_|SHEET_|CATALOG_/.test(e.message)){console.error('ORDER_SAVE_FAILED');return reply(503,{error:'Order storage unavailable'})}return reply(200,{method:'sendMessage',chat_id:chat.id,text:e.message||'Перевірте замовлення.'})}
    }
    const input=(update.message.text||'').trim();
