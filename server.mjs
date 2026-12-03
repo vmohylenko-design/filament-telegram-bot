@@ -2,7 +2,7 @@ import {readFile} from 'node:fs/promises';
 import http from 'node:http';
 import {readCatalog,catalogReply} from './sheets.mjs';
 import {orderStore} from './orders.mjs';
-import {telegramApi,ownerUpdate,isOwner,ownerKeyboard} from './telegram.mjs';
+import {telegramApi,ownerUpdate,isOwner,ownerKeyboard,buyerKeyboard} from './telegram.mjs';
 import { timingSafeEqual } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
@@ -52,11 +52,11 @@ export function createServer(config=process.env,forward=fetch,store=orderStore){
     }catch(e){if(/GOOGLE_|ORDER_|SHEET_|CATALOG_/.test(e.message)){console.error('ORDER_SAVE_FAILED');return reply(503,{error:'Order storage unavailable'})}return reply(200,{method:'sendMessage',chat_id:chat.id,text:e.message||'Перевірте замовлення.'})}
    }
    const input=(update.message.text||'').trim();
-   if(input && !['/start','/help'].includes(input)){
+   if(input && !['/start','/help','/shop'].includes(input)){
     try{const rows=await readCatalog();return reply(200,{method:'sendMessage',chat_id:chat.id,text:catalogReply(rows,['📦 Наявність','/catalog'].includes(input)?'':input)})}
     catch(e){console.error('CATALOG_UNAVAILABLE',/^GOOGLE_|^SHEET_|^CATALOG_/.test(e.message)?e.message:'CONNECTION_FAILED');return reply(200,{method:'sendMessage',chat_id:chat.id,text:'Не вдалося перевірити актуальний склад. Спробуйте пізніше. Замовлення не створено.'})}
    }
-   return reply(200,{method:'sendMessage',chat_id:chat.id,reply_markup:isOwner(update.message.from,config)?ownerKeyboard:{keyboard:[[{text:'🛍 Відкрити магазин',web_app:{url:'https://filament-vinnytsia-telegram.onrender.com/shop'}}],[{text:'💬 Написати продавцю'}]],resize_keyboard:true},text:'Вітаємо у Філамент Вінниця! Натисніть «🛍 Відкрити магазин»: оберіть філамент, додайте до кошика та заповніть доставку.'});
+   return reply(200,{method:'sendMessage',chat_id:chat.id,reply_markup:isOwner(update.message.from,config)?ownerKeyboard:buyerKeyboard,text:'Вітаємо у Філамент Вінниця! Натисніть «🛍 Відкрити магазин»: оберіть філамент, додайте до кошика та заповніть доставку.'});
   }catch{return reply(503,{error:'Processing unavailable'})}
  });
 }
@@ -68,6 +68,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const api=telegramApi(process.env);
   try{
    const me=await api('getMe',{});if(me.username!=='FilamentVinnytsiaShopBot')throw Error('WRONG_BOT');
+   await api('setMyCommands',{commands:[{command:'shop',description:'🛍 Відкрити магазин'},{command:'start',description:'Головне меню'}]}).catch(()=>console.error('COMMAND_MENU_SETUP_FAILED'));
    await api('setWebhook',{url:'https://filament-vinnytsia-telegram.onrender.com/telegram/webhook',secret_token:process.env.TELEGRAM_WEBHOOK_SECRET,allowed_updates:['message','callback_query'],max_connections:1,drop_pending_updates:false});
    const info=await api('getWebhookInfo',{});
    if(!info.allowed_updates?.includes('callback_query'))throw Error('WEBHOOK_NOT_VERIFIED');
