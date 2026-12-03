@@ -31,16 +31,34 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
  const decode=(r,i)=>({id:r[0],row:i+1,chat:String(r[2]),username:r[3],customer:r[4],phone:r[5],delivery:r[6],address:r[7],description:r[8],total:Number(r[9]),status:r[10],note:r[11]||'',items:r[12]?JSON.parse(r[12]):null,ttn:r[13]||'',version:Number(r[14]||0),outbox:r[15]?JSON.parse(r[15]):[],raw:r});
  async function list(){return (await values("'"+tab+"'!A2:P10000")).map(decode).filter(x=>x.id)}
  async function get(id){const all=await list();const matches=all.filter(x=>x.id===id);if(matches.length!==1)throw Error('ORDER_NOT_UNIQUE');return matches[0]}
+ async function salesGrid(){
+  const sales=await values("'Продажи'!A5:S506");
+  const h=sales[0]||[];
+  if(h[1]!=='№ заказа'||h[6]!=='Статус'||h[9]!=='№ ТТН'||h[10]!=='Платформа'||h[12]!=='Деньги получены ✓')throw Error('ORDER_SALES_HEADER_CHANGED');
+  return sales;
+ }
+ function reserve(sheet,sales,id,items,customer,phone){
+  const used=sales.slice(1).map((r,i)=>({r,row:i+5})).filter(({r})=>r&&[0,1,2,3,4,6,7,8,9,10].some(i=>r[i]!=null&&r[i]!==''));
+  const first=(used.at(-1)?.row??4)+1;
+  if(first+items.length>506)throw Error('ORDER_SALES_FULL');
+  const number=1+Math.max(0,...used.map(({r})=>/^\d+$/.test(r[1])?Number(r[1]):0));
+  return items.flatMap((item,i)=>[
+   write(sheet,first+i,0,[Math.floor(Date.now()/86400000)+25569,number,item.name.replace(/\n/g,' · '),item.qty,item.price]),
+   write(sheet,first+i,6,['Зарезервирован','Telegram: '+id,customer+' '+phone]),
+   write(sheet,first+i,10,['Telegram'])
+  ]);
+ }
  async function save(order,update,owner){return locked(async commit=>{
   const id='TG-'+update.update_id,all=await list(),old=all.find(x=>x.id===id);if(old)return old;
   if(all.length>=9900)throw Error('ORDER_STORAGE_FULL');
   const {items,total}=validateOrder(order,await catalog());
-  const sheet=(await metadata()).find(s=>s.title===tab);
+  const meta=await metadata(),sheet=meta.find(s=>s.title===tab);
+  const reservations=reserve(meta.find(s=>s.title==="Продажи").sheetId,await salesGrid(),id,items,order.customer,order.phone);
   const row=Math.max(0,...all.map(x=>x.row))+1;
   const description=items.map(x=>x.name.replace(/\n/g,' ')+' × '+x.qty+' = '+x.price*x.qty+' грн').join('\n');
   const outbox=owner?[{chat:String(owner),text:`Новий заказ ${id}, ${total} грн. Откройте /owner.`,key:'owner-new'}]:[];
-  const r=[id,new Date().toISOString(),String(update.message.chat.id),update.message.from?.username||'',order.customer.trim(),order.phone.trim(),order.delivery,order.address.trim(),description,total,STATUS.new,String(order.note||'').slice(0,500),JSON.stringify(items.map(({id,name,price,qty})=>({id,name,price,qty}))), '',0,JSON.stringify(outbox)];
-  await commit([write(sheet.sheetId,row,0,r)]);return decode(r,row-1);
+  const r=[id,new Date().toISOString(),String(update.message.chat.id),update.message.from?.username||'',order.customer.trim(),order.phone.trim(),order.delivery,order.address.trim(),description,total,STATUS.confirmed,String(order.note||'').slice(0,500),JSON.stringify(items.map(({id,name,price,qty})=>({id,name,price,qty}))), '',0,JSON.stringify(outbox)];
+  await commit([...reservations,write(sheet.sheetId,row,0,r)]);return decode(r,row-1);
  });}
  async function transition(id,action,version,ttn=''){return locked(async commit=>{
   const order=await get(id);if(order.version!==version)return {order,changed:false};
@@ -55,20 +73,14 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
   }
   if(order.items && (action==='confirm'||[STATUS.confirmed,STATUS.paid].includes(order.status))){
    if(!ss)throw Error('ORDER_SALES_MISSING');
-   const sales=await values("'Продажи'!A5:Q506");
-   if(sales[0]?.[1]!=='№ заказа'||sales[0]?.[6]!=='Статус')throw Error('ORDER_SALES_HEADER_CHANGED');
-   const existing=sales.map((r,i)=>({r,row:i+4})).filter(x=>String(x.r[1])===id);
+   const sales=await salesGrid();
+   const existing=sales.map((r,i)=>({r,row:i+4})).filter(x=>String(x.r[1])===id||x.r[7]==='Telegram: '+id);
    if(action==='confirm'){
     if(existing.length)throw Error('ORDER_SALES_CONFLICT');
-    const free=[];for(let row=5;row<506;row++){const r=sales[row-4]||[];if([0,1,2,3,4,6,7,8,9,13].every(i=>r[i]===undefined||r[i]==='')&&r[11]!==true)free.push(row);}
-    if(free.length<order.items.length)throw Error('ORDER_SALES_FULL');
-    order.items.forEach((item,i)=>{
-     const row=free[i];
-     requests.push(write(ss.sheetId,row,0,[Math.floor(Date.now()/86400000)+25569,id,item.name.replace(/\n/g,' · '),item.qty,item.price]));
-     requests.push(write(ss.sheetId,row,6,['Зарезервирован','Telegram: '+id,order.customer+' '+order.phone,'Telegram']));
-    });
+    requests.push(...reserve(ss.sheetId,sales,id,order.items,order.customer,order.phone));
    }else{
     if(existing.length!==order.items.length||order.items.some(item=>existing.filter(x=>x.r[2]===item.name.replace(/\n/g,' · ')&&Number(x.r[3])===item.qty&&x.r[6]==='Зарезервирован').length!==1))throw Error('ORDER_SALES_CHANGED_MANUALLY');
+    if(action==='ship')for(const x of existing)requests.push(write(ss.sheetId,x.row,9,[ttn]));
     if(action==='ship'||action==='cancel')for(const x of existing)requests.push(write(ss.sheetId,x.row,6,[action==='ship'?'Отправлен':'Отменён']));
    }
   }
