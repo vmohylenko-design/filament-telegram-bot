@@ -49,13 +49,15 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
    write(sheet,first+i,10,['Telegram'])
   ]);
  }
- async function paymentDetails(){
-  const rows=await values("'Реквізити Telegram'!A1:B5");
+ async function paymentDetails(payer){
+  const rows=await values("'Реквізити Telegram'!A1:B6");
   const account=Object.fromEntries(rows);
   const iban=account.IBAN||'';
   if(!/^UA[0-9]{27}$/.test(iban)||BigInt(iban.slice(4)+'3010'+iban.slice(2,4))%97n!==1n||
      ['Отримувач','Код отримувача','Банк','ПДВ'].some(k=>!account[k]))throw Error('ORDER_PAYMENT_DETAILS_INVALID');
-  return rows.map(([label,value])=>label+': '+value).join('\n');
+  const details=rows.filter(([label])=>label!=='Картка ФОП');
+  if(payer!=='company'&&account['Картка ФОП'])details.unshift(['Картка ФОП',account['Картка ФОП']]);
+  return details.map(([label,value])=>label+': '+value).join('\n');
  }
  async function save(order,update,owner){return locked(async commit=>{
   const id='TG-'+update.update_id,all=await list(),old=all.find(x=>x.id===id);if(old)return old;
