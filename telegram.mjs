@@ -5,7 +5,8 @@ export function telegramApi(config,forward=fetch){return async(method,data)=>{
  const result=await r.json();if(!r.ok||!result.ok)throw Error('TELEGRAM_API_FAILED');return result.result;
 };}
 export const isOwner=(user,config)=>Number.isSafeInteger(user?.id)&&String(user.id)===config.TELEGRAM_OWNER_ID;
-export const ownerKeyboard={keyboard:[[{text:'Новые заказы'},{text:'Ожидают оплаты'},{text:'К отправке'}],[{text:'Проверить оплату'},{text:'Все заказы'},{text:'Повторить уведомления'}],[{text:'🛍 Відкрити магазин',web_app:{url:'https://filament-vinnytsia-telegram.onrender.com/shop'}}]],resize_keyboard:true};
+export const buyerKeyboard={keyboard:[[{text:'🛍 Відкрити магазин',web_app:{url:'https://filament-vinnytsia-telegram.onrender.com/shop'}}],[{text:'💬 Написати продавцю'}]],resize_keyboard:true,is_persistent:true,one_time_keyboard:false};
+export const ownerKeyboard={keyboard:[[{text:'Новые заказы'},{text:'Ожидают оплаты'},{text:'К отправке'}],[{text:'Проверить оплату'},{text:'Все заказы'},{text:'Повторить уведомления'}],[{text:'🛍 Відкрити магазин',web_app:{url:'https://filament-vinnytsia-telegram.onrender.com/shop'}}]],resize_keyboard:true,is_persistent:true};
 export function card(o){
  const buttons=[],add=(label,action)=>buttons.push({text:label,callback_data:`o:${action}:${o.id}:${o.version}`});
  if(o.status===STATUS.new)add('Подтвердить','confirm');
@@ -54,15 +55,15 @@ export async function ownerUpdate(update,config,store,api){
   if(order.status!==STATUS.confirmed||order.version!==Number(version))return {method:'sendMessage',chat_id:chat.id,text:'Статус: '+order.status+'. Якщо потрібна допомога, напишіть продавцю.',reply_markup:{inline_keyboard:[[contact]]}};
   if(step==='request')return {method:'sendMessage',chat_id:chat.id,text:'Скасувати '+id+' і звільнити резерв? Якщо ви вже переказали кошти, напишіть продавцю.',reply_markup:{inline_keyboard:[[{text:'Так, скасувати неоплачене замовлення',callback_data:'cancel-yes:'+id+':'+version}],[contact]]}};
   const result=await store.transition(id,'buyerCancel',Number(version),'',user.id);
-  if(result.changed)await store.flush((chat_id,text)=>api('sendMessage',{chat_id,text}));
-  return {method:'sendMessage',chat_id:chat.id,text:'Статус: '+result.order.status,reply_markup:{inline_keyboard:[[contact]]}};
+  if(result.changed)await store.flush((chat_id,text)=>api('sendMessage',{chat_id,text,reply_markup:String(chat_id)===config.TELEGRAM_OWNER_ID?ownerKeyboard:buyerKeyboard}));
+  return {method:'sendMessage',chat_id:chat.id,text:'Статус: '+result.order.status,reply_markup:isOwner(user,config)?ownerKeyboard:buyerKeyboard};
  }
  const report=cb?.data?.match(/^buyer-paid:(TG-\d+):(\d+)$/);
  if(report){
   if(chat?.type!=='private'||chat.id!==user.id)return {ok:true};
   const result=await store.transition(report[1],'report',Number(report[2]),'',user.id,config.TELEGRAM_OWNER_ID);
   await api('answerCallbackQuery',{callback_query_id:cb.id,text:result.changed?'Передано на перевірку':'Статус: '+result.order.status});
-  if(result.changed)await store.flush((chat_id,text)=>api('sendMessage',{chat_id,text}));
+  if(result.changed)await store.flush((chat_id,text)=>api('sendMessage',{chat_id,text,reply_markup:String(chat_id)===config.TELEGRAM_OWNER_ID?ownerKeyboard:buyerKeyboard}));
   return {ok:true};
  }
  const shipment=m?.reply_to_message?.from?.is_bot&&m.reply_to_message.text?.match(/^Введите номер ТТН для заказа (TG-\d+) · (\d+)$/);
@@ -74,7 +75,7 @@ export async function ownerUpdate(update,config,store,api){
  }
  if(!config.TELEGRAM_BOT_TOKEN)return {method:'sendMessage',chat_id:chat.id,text:'Меню подготовлено, но TELEGRAM_BOT_TOKEN ещё не настроен на Render.'};
  const sendCard=async o=>{const c=card(o);for(let start=0;start<c.text.length;start+=3500)await api('sendMessage',{chat_id:chat.id,text:c.text.slice(start,start+3500),...(start+3500>=c.text.length?{reply_markup:c.reply_markup}:{})})};
- const flush=()=>store.flush((chat_id,text)=>api('sendMessage',{chat_id,text}));
+ const flush=()=>store.flush((chat_id,text)=>api('sendMessage',{chat_id,text,reply_markup:String(chat_id)===config.TELEGRAM_OWNER_ID?ownerKeyboard:buyerKeyboard}));
  const prompt=(id,v)=>({method:'sendMessage',chat_id:chat.id,text:'Введите номер ТТН для заказа '+id+' · '+v,reply_markup:{force_reply:true,input_field_placeholder:'Номер ТТН'}});
  if(shipment){
   if(!/^[A-Za-z0-9 -]{5,40}$/.test(input)||!/[0-9]/.test(input))return prompt(shipment[1],shipment[2]);
