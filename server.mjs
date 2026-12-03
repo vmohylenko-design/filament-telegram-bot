@@ -2,7 +2,7 @@ import {readFile} from 'node:fs/promises';
 import http from 'node:http';
 import {readCatalog,catalogReply} from './sheets.mjs';
 import {orderStore} from './orders.mjs';
-import {telegramApi,ownerUpdate,isOwner,ownerKeyboard,buyerKeyboard} from './telegram.mjs';
+import {sellerIds,telegramApi,ownerUpdate,isOwner,ownerKeyboard,buyerKeyboard} from './telegram.mjs';
 import { timingSafeEqual } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
@@ -48,7 +48,7 @@ export function createServer(config=process.env,forward=fetch,store=orderStore){
       if(typeof order.companyName!=='string'||!order.companyName.trim()||order.companyName.length>120||!/^\d{8}$/.test(order.companyCode))throw Error('Перевірте назву організації та код ЄДРПОУ.');
       order.note=['Юридична особа: '+order.companyName.trim()+' · ЄДРПОУ '+order.companyCode,order.note].filter(Boolean).join('\n');
      }else{order.note=['Фізична особа',order.note].filter(Boolean).join('\n');}
-     const details=await store.paymentDetails(order.payer);const result=await store.save(order,update,config.TELEGRAM_OWNER_ID);if(config.TELEGRAM_BOT_TOKEN)store.flush((chat_id,text)=>api('sendMessage',{chat_id,text})).catch(()=>console.error('NOTIFICATION_PENDING'));return reply(200,{method:'sendMessage',chat_id:chat.id,text:result.status==='Очікує оплати'?paymentMessage(result,details):`Замовлення ${result.id}: ${result.status}`,...(result.status==='Очікує оплати'?{reply_markup:{inline_keyboard:[[{text:'Я оплатив',callback_data:`buyer-paid:${result.id}:${result.version}`}],[{text:'Скасувати замовлення',callback_data:`cancel-request:${result.id}:${result.version}`}],[{text:'💬 Написати продавцю',callback_data:`ask:${result.id}`}]]}}:{})});
+     const details=await store.paymentDetails(order.payer);const result=await store.save(order,update,sellerIds(config));if(config.TELEGRAM_BOT_TOKEN)store.flush((chat_id,text)=>api('sendMessage',{chat_id,text})).catch(()=>console.error('NOTIFICATION_PENDING'));return reply(200,{method:'sendMessage',chat_id:chat.id,text:result.status==='Очікує оплати'?paymentMessage(result,details):`Замовлення ${result.id}: ${result.status}`,...(result.status==='Очікує оплати'?{reply_markup:{inline_keyboard:[[{text:'Я оплатив',callback_data:`buyer-paid:${result.id}:${result.version}`}],[{text:'Скасувати замовлення',callback_data:`cancel-request:${result.id}:${result.version}`}],[{text:'💬 Написати продавцю',callback_data:`ask:${result.id}`}]]}}:{})});
     }catch(e){if(/GOOGLE_|ORDER_|SHEET_|CATALOG_/.test(e.message)){console.error('ORDER_SAVE_FAILED');return reply(503,{error:'Order storage unavailable'})}return reply(200,{method:'sendMessage',chat_id:chat.id,text:e.message||'Перевірте замовлення.'})}
    }
    const input=(update.message.text||'').trim();
