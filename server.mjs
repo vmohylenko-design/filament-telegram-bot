@@ -31,7 +31,7 @@ export function createServer(config=process.env,forward=fetch,store=orderStore){
    if(!chat||chat.type!=='private')return reply(200,{ok:true});
    if(update.message.web_app_data){
     try{let order;try{order=JSON.parse(update.message.web_app_data.data)}catch{return reply(200,{method:'sendMessage',chat_id:chat.id,text:'Не вдалося прочитати замовлення. Відкрийте магазин знову.'})}
-     const result=await store.save(order,update,config.TELEGRAM_OWNER_ID);if(config.TELEGRAM_BOT_TOKEN)store.flush((chat_id,text)=>api('sendMessage',{chat_id,text})).catch(()=>console.error('NOTIFICATION_PENDING'));return reply(200,{method:'sendMessage',chat_id:chat.id,text:`Заявку ${result.id} збережено.${result.total?' Сума товарів: '+result.total+' грн.':''}\nПродавець має підтвердити замовлення. Товар резервується після підтвердження. Передоплату поки не переказуйте.`});
+     const result=await store.save(order,update,config.TELEGRAM_OWNER_ID);if(config.TELEGRAM_BOT_TOKEN)store.flush((chat_id,text)=>api('sendMessage',{chat_id,text})).catch(()=>console.error('NOTIFICATION_PENDING'));return reply(200,{method:'sendMessage',chat_id:chat.id,text:`Заявку ${result.id} збережено.${result.total?' Сума товарів: '+result.total+' грн.':''}\nСтатус: ${result.status}. Умови оплати погодить продавець. Передоплату поки не переказуйте.`});
     }catch(e){if(/GOOGLE_|ORDER_|SHEET_|CATALOG_/.test(e.message)){console.error('ORDER_SAVE_FAILED');return reply(503,{error:'Order storage unavailable'})}return reply(200,{method:'sendMessage',chat_id:chat.id,text:e.message||'Перевірте замовлення.'})}
    }
    const input=(update.message.text||'').trim();

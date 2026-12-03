@@ -4,7 +4,7 @@ import {createOrderStore,STATUS,parseLegacy} from './orders.mjs';
 import {ownerUpdate} from './telegram.mjs';
 function fixture(){
  const orderHeaders=['ID','Дата UTC','Telegram ID','Username','Одержувач','Телефон','Доставка','Місто / відділення','Товари','Сума, грн','Статус','Коментар'];
- const tables=new Map([[1,{sheetId:1,title:'Замовлення Telegram',gridProperties:{columnCount:16},rows:[orderHeaders]}],[2,{sheetId:2,title:'Продажи',rows:[[],[],[],[],['Дата','№ заказа','Филамент / цвет / катушка','Количество, шт.','Цена за 1 шт., грн','Общая сумма позиции, грн (авто)','Статус']]}]]);
+ const tables=new Map([[1,{sheetId:1,title:'Замовлення Telegram',gridProperties:{columnCount:16},rows:[orderHeaders]}],[2,{sheetId:2,title:'Продажи',rows:[[],[],[],[],['Дата','№ заказа','Филамент / цвет / катушка','Количество, шт.','Цена за 1 шт., грн','Общая сумма позиции, грн (авто)','Статус','Комментарий','Покупатель','№ ТТН','Платформа','Итого заказ, грн (авто)','Деньги получены ✓']]}]]);
  let fail=false;
  const request=async(path,method,body)=>{
   if(path.startsWith('?'))return {sheets:[...tables.values()].map(({rows,...properties})=>({properties}))};
@@ -25,18 +25,17 @@ test('duplicate order, confirm, restart, pay, ship and stale buttons never doubl
  const f=fixture();await f.store.ensure();const o=await f.store.save(input,update(7),'9');assert.equal(o.total,795);
  await f.store.save(input,update(7),'9');assert.equal((await f.store.list()).length,1);
  await Promise.all([f.store.transition(o.id,'confirm',0),f.store.transition(o.id,'confirm',0)]);
- assert.equal((await f.catalog())[0].stock,1);assert.equal(f.tables.get(2).rows.filter(r=>r?.[1]===o.id).length,1);
+ assert.equal((await f.catalog())[0].stock,1);assert.equal(f.tables.get(2).rows.filter(r=>r?.[1]===1).length,1);
  const restarted=createOrderStore(f.request,f.catalog);assert.equal((await restarted.get(o.id)).status,STATUS.confirmed);
- await restarted.transition(o.id,'pay',1);assert.equal((await f.catalog())[0].stock,1);
- await restarted.transition(o.id,'ship',2,'20400000000123');assert.equal((await f.catalog())[0].stock,1);
- await restarted.transition(o.id,'ship',2,'20400000000123');assert.equal((await f.catalog())[0].stock,1);
+ await restarted.transition(o.id,'pay',0);assert.equal((await f.catalog())[0].stock,1);
+ await restarted.transition(o.id,'ship',1,'20400000000123');assert.equal((await f.catalog())[0].stock,1);
+ await restarted.transition(o.id,'ship',1,'20400000000123');assert.equal((await f.catalog())[0].stock,1);
  assert.equal((await restarted.get(o.id)).status,STATUS.shipped);
  assert.equal((await restarted.transition(o.id,'cancel',3)).changed,false);
 });
 test('cancel releases only own reservation; shortage cannot reserve',async()=>{
- const f=fixture();await f.store.save({...input,items:[{id:'a',qty:2,price:795}]},update(8));await f.store.save(input,update(9));
- await f.store.transition('TG-8','confirm',0);await assert.rejects(f.store.transition('TG-9','confirm',0),/Недостатньо/);
- await f.store.transition('TG-8','cancel',1);assert.equal((await f.catalog())[0].stock,2);await f.store.transition('TG-9','confirm',0);assert.equal((await f.catalog())[0].stock,1);
+ const f=fixture();await f.store.save({...input,items:[{id:'a',qty:2,price:795}]},update(8));await assert.rejects(f.store.save(input,update(9)));
+ await f.store.transition('TG-8','cancel',0);assert.equal((await f.catalog())[0].stock,2);await f.store.save(input,update(9));assert.equal((await f.catalog())[0].stock,1);
 });
 test('notification failure is persisted, retried after restart and successful sends are removed',async()=>{
  const f=fixture();await f.store.save(input,update(10),'9');await f.store.flush(async()=>{throw Error('offline')});assert.equal((await f.store.get('TG-10')).outbox.length,1);
