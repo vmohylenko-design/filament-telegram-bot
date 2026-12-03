@@ -24,6 +24,11 @@ export function createServer(config=process.env,forward=fetch,store=orderStore){
   const reply=(status,data)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(data))};
   if(req.method==='GET'&&['/','/shop'].includes(req.url)){res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer'});return res.end(await readFile(new URL('./shop.html',import.meta.url),'utf8'))}
   if(req.method==='GET'&&req.url==='/api/catalog'){try{return reply(200,await publicCatalog())}catch{return reply(503,{error:'Каталог тимчасово недоступний'})}}
+  if(req.method==='POST'&&req.url==='/api/receipt'){
+   const token=req.headers['x-cart-receipt'];
+   if(typeof token!=='string'||!/^[a-f0-9-]{36}$/.test(token))return reply(400,{});
+   try{return reply(200,{saved:(await store.list()).some(o=>o.items?.[0]?.receipt===token)})}catch{return reply(503,{})}
+  }
   if(req.method==='GET'&&req.url==='/health')return reply(ready?200:503,{ready});
   if(req.method!=='POST'||req.url!=='/telegram/webhook')return reply(404,{error:'Not found'});
   if(!ready)return reply(503,{error:'Not configured'});
@@ -43,7 +48,7 @@ export function createServer(config=process.env,forward=fetch,store=orderStore){
       if(typeof order.companyName!=='string'||!order.companyName.trim()||order.companyName.length>120||!/^\d{8}$/.test(order.companyCode))throw Error('Перевірте назву організації та код ЄДРПОУ.');
       order.note=['Юридична особа: '+order.companyName.trim()+' · ЄДРПОУ '+order.companyCode,order.note].filter(Boolean).join('\n');
      }else{order.note=['Фізична особа',order.note].filter(Boolean).join('\n');}
-     const details=await store.paymentDetails(order.payer);const result=await store.save(order,update,config.TELEGRAM_OWNER_ID);if(config.TELEGRAM_BOT_TOKEN)store.flush((chat_id,text)=>api('sendMessage',{chat_id,text})).catch(()=>console.error('NOTIFICATION_PENDING'));return reply(200,{method:'sendMessage',chat_id:chat.id,text:result.status==='Очікує оплати'?paymentMessage(result,details):`Замовлення ${result.id}: ${result.status}`,...(result.status==='Очікує оплати'?{reply_markup:{inline_keyboard:[[{text:'Я оплатив',callback_data:`buyer-paid:${result.id}:${result.version}`}],[{text:'💬 Написати продавцю',callback_data:`ask:${result.id}`}]]}}:{})});
+     const details=await store.paymentDetails(order.payer);const result=await store.save(order,update,config.TELEGRAM_OWNER_ID);if(config.TELEGRAM_BOT_TOKEN)store.flush((chat_id,text)=>api('sendMessage',{chat_id,text})).catch(()=>console.error('NOTIFICATION_PENDING'));return reply(200,{method:'sendMessage',chat_id:chat.id,text:result.status==='Очікує оплати'?paymentMessage(result,details):`Замовлення ${result.id}: ${result.status}`,...(result.status==='Очікує оплати'?{reply_markup:{inline_keyboard:[[{text:'Я оплатив',callback_data:`buyer-paid:${result.id}:${result.version}`}],[{text:'Скасувати замовлення',callback_data:`cancel-request:${result.id}:${result.version}`}],[{text:'💬 Написати продавцю',callback_data:`ask:${result.id}`}]]}}:{})});
     }catch(e){if(/GOOGLE_|ORDER_|SHEET_|CATALOG_/.test(e.message)){console.error('ORDER_SAVE_FAILED');return reply(503,{error:'Order storage unavailable'})}return reply(200,{method:'sendMessage',chat_id:chat.id,text:e.message||'Перевірте замовлення.'})}
    }
    const input=(update.message.text||'').trim();
