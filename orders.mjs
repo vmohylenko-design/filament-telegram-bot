@@ -50,7 +50,7 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
   ]);
  }
  async function paymentDetails(payer){
-  const rows=await values("'Реквізити Telegram'!A1:B6");
+  const rows=await values("'Реквізити Telegram'!A1:B8");
   const account=Object.fromEntries(rows);
   const iban=account.IBAN||'';
   if(!/^UA[0-9]{27}$/.test(iban)||BigInt(iban.slice(4)+'3010'+iban.slice(2,4))%97n!==1n||
