@@ -57,6 +57,7 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
      ['Отримувач','Код отримувача','Банк','ПДВ'].some(k=>!account[k]))throw Error('ORDER_PAYMENT_DETAILS_INVALID');
   const details=rows.filter(([label])=>label!=='Картка ФОП');
   if(payer!=='company'&&account['Картка ФОП'])details.unshift(['Картка ФОП',account['Картка ФОП']]);
+  if(payer==='company'&&account['Картка ФОП'])details.push(['Картка ФОП monobank',account['Картка ФОП']]);
   return details.map(([label,value])=>label+': '+value).join('\n');
  }
  async function save(order,update,owner){return locked(async commit=>{
