@@ -1,4 +1,4 @@
-import {readFile} from 'node:fs/promises';
+import {readFile,readdir} from 'node:fs/promises';
 import http from 'node:http';
 import {readCatalog,catalogReply} from './sheets.mjs';
 import {orderStore} from './orders.mjs';
@@ -15,14 +15,33 @@ function paymentMessage(order,details){
  return ['Замовлення '+order.id+' зарезервовано.',products.join('\n\n'),'Разом до сплати: '+order.total+' грн',payment,'Після переказу натисніть «Я оплатив».','Призначення платежу: '+order.id].join('\n\n');
 }
 function matches(a,b){if(typeof a!=='string'||typeof b!=='string')return false;const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y)}
+const photoDir=new URL('./photos/',import.meta.url);
+const productPhotos=new Set(await readdir(photoDir));
+function withPhoto(product){
+ const code=product.name.match(/\((\d{5})\)/)?.[1];
+ const pack=/refill|без катушки/i.test(product.name)?'refill':'spool';
+ const file=code+'-'+pack+'.webp';
+ if(productPhotos.has(file))return {...product,photo:'/photos/'+file};
+ const alternate=code+'-'+(pack==='refill'?'spool':'refill')+'.webp';
+ if(productPhotos.has(alternate))return {...product,photo:'/photos/'+alternate,colorExample:true};
+ return product;
+}
 let catalogCache=null,catalogUntil=0,catalogPending=null;
-async function publicCatalog(){if(catalogCache&&Date.now()<catalogUntil)return catalogCache;if(!catalogPending)catalogPending=readCatalog().then(r=>{catalogCache=r;catalogUntil=Date.now()+15000;return r}).finally(()=>{catalogPending=null});return catalogPending}
+async function publicCatalog(){if(catalogCache&&Date.now()<catalogUntil)return catalogCache;if(!catalogPending)catalogPending=readCatalog().then(r=>{catalogCache=r.map(withPhoto);catalogUntil=Date.now()+15000;return catalogCache}).finally(()=>{catalogPending=null});return catalogPending}
 export function createServer(config=process.env,forward=fetch,store=orderStore){
  const api=telegramApi(config,forward);
  const ready=Boolean(config.TELEGRAM_WEBHOOK_SECRET);
  return http.createServer(async(req,res)=>{
   const reply=(status,data)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(data))};
   if(req.method==='GET'&&['/','/shop'].includes(req.url)){res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer'});return res.end(await readFile(new URL('./shop.html',import.meta.url),'utf8'))}
+  if(req.method==='GET'&&req.url.startsWith('/photos/')){
+   const file=req.url.slice(8);
+   if(!productPhotos.has(file))return reply(404,{});
+   try{
+    const image=await readFile(new URL(file,photoDir));
+    res.writeHead(200,{'content-type':'image/webp','cache-control':'public, max-age=86400'});return res.end(image);
+   }catch{return reply(404,{})}
+  }
   if(req.method==='GET'&&req.url==='/api/catalog'){try{return reply(200,await publicCatalog())}catch{return reply(503,{error:'Каталог тимчасово недоступний'})}}
   if(req.method==='POST'&&req.url==='/api/receipt'){
    const token=req.headers['x-cart-receipt'];
