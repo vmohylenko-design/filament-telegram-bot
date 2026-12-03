@@ -88,7 +88,7 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
   const reservations=reserve(salesSheet.sheetId,await salesGrid(limit),id,items,order,limit);
   const row=Math.max(0,...all.map(x=>x.row))+1;
   const description=items.map(x=>x.name.replace(/\n/g,' ')+' × '+x.qty+' = '+x.price*x.qty+' грн').join('\n');
-  const outbox=owner?[{chat:String(owner),text:`Новий заказ ${id}, ${total} грн. Откройте /owner.`,key:'owner-new'}]:[];
+  const outbox=[].concat(owner||[]).map(chat=>({chat:String(chat),text:`Новий заказ ${id}, ${total} грн. Откройте /owner.`,key:'owner-new-'+chat}));
   const r=[id,new Date().toISOString(),String(update.message.chat.id),update.message.from?.username||'',order.customer.trim(),order.phone.trim(),order.delivery,order.address.trim(),description,total,STATUS.confirmed,String(order.note||'').slice(0,500),JSON.stringify(items.map(({id,name,price,qty},i)=>({id,name,price,qty,...(i===0&&/^[a-f0-9-]{36}$/.test(order.receipt)?{receipt:order.receipt}:{})}))), '',0,JSON.stringify(outbox)];
   await commit([...reservations,write(sheet.sheetId,row,0,r)]);return decode(r,row-1);
  });}
@@ -124,7 +124,7 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
   }
   const text=action==='report'?'Повідомлення отримано. Продавець перевірить надходження коштів.':action==='confirm'?`Замовлення ${id} підтверджено. Товар зарезервовано. Сума товарів: ${order.total} грн. Умови доставки та оплати погоджуються з продавцем. Не переказуйте кошти без узгоджених реквізитів.`:action==='pay'?`Продавець підтвердив оплату замовлення ${id}. Замовлення готується до відправки.`:action==='ship'?`Замовлення ${id} відправлено. ${order.delivery}. ТТН: ${ttn}\n\nДякуємо за покупку! Бажаємо вдалих друків і будемо раді вашому наступному замовленню.`:`Замовлення ${id} скасовано. Резерв звільнено. Якщо ви вже оплачували, зв’яжіться з продавцем щодо повернення.`;
   const outbox=[...order.outbox,{chat:order.chat,text,key:`${id}:${order.version+1}`}];
-  if(action==='report'&&owner)outbox.push({chat:String(owner),text:`Покупатель сообщил об оплате. Проверьте поступление: /order ${id}`,key:id+'-review'});
+  if(action==='report')for(const chat of [].concat(owner||[]))outbox.push({chat:String(chat),text:`Покупатель сообщил об оплате. Проверьте поступление: /order ${id}`,key:id+'-review-'+chat});
   requests.push(write(os.sheetId,order.row,10,[next,order.note,order.items?JSON.stringify(order.items):'',ttn||order.ttn,order.version+1,JSON.stringify(outbox)]));
   await commit(requests);return {order:{...order,status:next,version:order.version+1,ttn:ttn||order.ttn,outbox},changed:true};
  });}
