@@ -19,7 +19,10 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
   try{return await fn(commit)}finally{if(!uncertain)await batch([{deleteSheet:{sheetId:lockId}}]);}
  });queue=job.catch(()=>{});return job};
  async function metadata(){return (await request('?fields=sheets.properties')).sheets.map(s=>s.properties)}
- async function ensure(){return locked(async commit=>{
+ async function ensure(){
+  const current=(await values("'"+tab+"'!A1:P1"))[0];
+  if(headers.every((h,i)=>current?.[i]===h))return;
+  return locked(async commit=>{
   const meta=await metadata(),sheet=meta.find(s=>s.title===tab);const requests=[];
   if(!sheet)throw Error('ORDER_SHEET_MISSING');
   const old=(await values("'"+tab+"'!A1:L1"))[0];
@@ -103,7 +106,7 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
   requests.push(write(os.sheetId,order.row,10,[next,order.note,order.items?JSON.stringify(order.items):'',ttn||order.ttn,order.version+1,JSON.stringify(outbox)]));
   await commit(requests);return {order:{...order,status:next,version:order.version+1,ttn:ttn||order.ttn,outbox},changed:true};
  });}
- async function flush(send){return locked(async commit=>{
+ async function flush(send){if(!(await list()).some(o=>o.outbox.length))return;return locked(async commit=>{
   const all=await list(),os=(await metadata()).find(s=>s.title===tab);
   for(const o of all){if(!o.outbox.length)continue;const pending=[];
    for(const m of o.outbox){try{await send(m.chat,m.text)}catch{pending.push(m)}}
