@@ -1,6 +1,6 @@
 import {sheetsRequest,readCatalog,validateOrder} from './sheets.mjs';
 import {randomInt} from 'node:crypto';
-export const STATUS={new:'Нове — очікує підтвердження',confirmed:'Очікує оплати',paid:'До відправки',shipped:'Відправлено',cancelled:'Скасовано'};
+export const STATUS={new:'Нове — очікує підтвердження',confirmed:'Очікує оплати',review:'Оплата на перевірці',paid:'До відправки',shipped:'Відправлено',cancelled:'Скасовано'};
 const tab='Замовлення Telegram';
 const headers=['ID','Дата UTC','Telegram ID','Username','Одержувач','Телефон','Доставка','Місто / відділення','Товари','Сума, грн','Статус','Коментар','Склад JSON','ТТН','Версія','Сповіщення JSON'];
 const cell=v=>({userEnteredValue:typeof v==='number'?{numberValue:v}:{stringValue:String(v??'')}});
@@ -49,6 +49,14 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
    write(sheet,first+i,10,['Telegram'])
   ]);
  }
+ async function paymentDetails(){
+  const rows=await values("'Реквізити Telegram'!A1:B5");
+  const account=Object.fromEntries(rows);
+  const iban=account.IBAN||'';
+  if(!/^UA[0-9]{27}$/.test(iban)||BigInt(iban.slice(4)+'3010'+iban.slice(2,4))%97n!==1n||
+     ['Отримувач','Код отримувача','Банк','ПДВ'].some(k=>!account[k]))throw Error('ORDER_PAYMENT_DETAILS_INVALID');
+  return rows.map(([label,value])=>label+': '+value).join('\n');
+ }
  async function save(order,update,owner){return locked(async commit=>{
   const id='TG-'+update.update_id,all=await list(),old=all.find(x=>x.id===id);if(old)return old;
   if(all.length>=9900)throw Error('ORDER_STORAGE_FULL');
@@ -61,8 +69,9 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
   const r=[id,new Date().toISOString(),String(update.message.chat.id),update.message.from?.username||'',order.customer.trim(),order.phone.trim(),order.delivery,order.address.trim(),description,total,STATUS.confirmed,String(order.note||'').slice(0,500),JSON.stringify(items.map(({id,name,price,qty})=>({id,name,price,qty}))), '',0,JSON.stringify(outbox)];
   await commit([...reservations,write(sheet.sheetId,row,0,r)]);return decode(r,row-1);
  });}
- async function transition(id,action,version,ttn=''){return locked(async commit=>{
-  const order=await get(id);if(order.version!==version)return {order,changed:false};
+ async function transition(id,action,version,ttn='',reporter=null,owner=null){return locked(async commit=>{
+  const order=await get(id);if(action==='report'&&order.chat!==String(reporter))throw Error('ORDER_ACCESS_DENIED');
+  if(order.version!==version)return {order,changed:false};
   const next=nextStatus(order.status,action);
   if(!next)return {order,changed:false};
   if(action==='ship'&&!/^[A-Za-z0-9 -]{5,40}$/.test(ttn))throw Error('Вкажіть коректну ТТН (5–40 символів).');
@@ -72,7 +81,7 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
    const rows=await catalog();order.items=order.items||parseLegacy(order,rows);
    for(const item of order.items){const p=rows.find(p=>p.id===item.id&&p.name===item.name);if(!p||p.stock<item.qty)throw Error('Недостатньо товару: '+item.name);}
   }
-  if(order.items && (action==='confirm'||[STATUS.confirmed,STATUS.paid].includes(order.status))){
+  if(order.items && (action==='confirm'||[STATUS.confirmed,STATUS.review,STATUS.paid].includes(order.status))){
    if(!ss)throw Error('ORDER_SALES_MISSING');
    const sales=await salesGrid();
    const existing=sales.map((r,i)=>({r,row:i+4})).filter(x=>String(x.r[1])===id||x.r[7]==='Telegram: '+id);
@@ -85,8 +94,9 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
     if(action==='ship'||action==='cancel')for(const x of existing)requests.push(write(ss.sheetId,x.row,6,[action==='ship'?'Отправлен':'Отменён']));
    }
   }
-  const text=action==='confirm'?`Замовлення ${id} підтверджено. Товар зарезервовано. Сума товарів: ${order.total} грн. Умови доставки та оплати погоджуються з продавцем. Не переказуйте кошти без узгоджених реквізитів.`:action==='pay'?`Продавець підтвердив оплату замовлення ${id}. Замовлення готується до відправки.`:action==='ship'?`Замовлення ${id} відправлено. ${order.delivery}. ТТН: ${ttn}`:`Замовлення ${id} скасовано. Резерв звільнено. Якщо ви вже оплачували, зв’яжіться з продавцем щодо повернення.`;
+  const text=action==='report'?'Повідомлення отримано. Продавець перевірить надходження коштів.':action==='confirm'?`Замовлення ${id} підтверджено. Товар зарезервовано. Сума товарів: ${order.total} грн. Умови доставки та оплати погоджуються з продавцем. Не переказуйте кошти без узгоджених реквізитів.`:action==='pay'?`Продавець підтвердив оплату замовлення ${id}. Замовлення готується до відправки.`:action==='ship'?`Замовлення ${id} відправлено. ${order.delivery}. ТТН: ${ttn}`:`Замовлення ${id} скасовано. Резерв звільнено. Якщо ви вже оплачували, зв’яжіться з продавцем щодо повернення.`;
   const outbox=[...order.outbox,{chat:order.chat,text,key:`${id}:${order.version+1}`}];
+  if(action==='report'&&owner)outbox.push({chat:String(owner),text:`Покупатель сообщил об оплате. Проверьте поступление: /order ${id}`,key:id+'-review'});
   requests.push(write(os.sheetId,order.row,10,[next,order.note,order.items?JSON.stringify(order.items):'',ttn||order.ttn,order.version+1,JSON.stringify(outbox)]));
   await commit(requests);return {order:{...order,status:next,version:order.version+1,ttn:ttn||order.ttn,outbox},changed:true};
  });}
@@ -97,13 +107,14 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
    if(pending.length!==o.outbox.length)await commit([write(os.sheetId,o.row,15,[JSON.stringify(pending)])]);
   }
  });}
- return {ensure,list,get,save,transition,flush};
+ return {ensure,list,get,save,transition,flush,paymentDetails};
 }
 export function nextStatus(status,action){
  if(action==='confirm'&&status===STATUS.new)return STATUS.confirmed;
- if(action==='pay'&&status===STATUS.confirmed)return STATUS.paid;
+ if(action==='report'&&status===STATUS.confirmed)return STATUS.review;
+ if(action==='pay'&&[STATUS.confirmed,STATUS.review].includes(status))return STATUS.paid;
  if(action==='ship'&&status===STATUS.paid)return STATUS.shipped;
- if(action==='cancel'&&[STATUS.new,STATUS.confirmed,STATUS.paid].includes(status))return STATUS.cancelled;
+ if(action==='cancel'&&[STATUS.new,STATUS.confirmed,STATUS.review,STATUS.paid].includes(status))return STATUS.cancelled;
  return null;
 }
 export function parseLegacy(order,catalog){
