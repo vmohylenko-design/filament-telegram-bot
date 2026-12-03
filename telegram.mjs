@@ -10,7 +10,7 @@ export function card(o){
  const buttons=[],add=(label,action)=>buttons.push({text:label,callback_data:`o:${action}:${o.id}:${o.version}`});
  if(o.status===STATUS.new)add('Подтвердить','confirm');
  if([STATUS.confirmed,STATUS.review].includes(o.status))add('Оплата получена','pay');
- if(o.status===STATUS.paid)add('Отправить / указать ТТН','ship');
+ if(o.status===STATUS.paid)add('Отправлено','ship');
  if([STATUS.new,STATUS.confirmed,STATUS.review,STATUS.paid].includes(o.status))add('Отменить','cancel');
  return {text:`${o.id} · ${o.status}\n\n${o.description}\n\nСумма товаров: ${o.total} грн\nПолучатель: ${o.customer}\nТелефон: ${o.phone}\n${o.delivery}: ${o.address}\nКомментарий: ${o.note||'—'}${o.ttn?'\nТТН: '+o.ttn:''}`,reply_markup:{inline_keyboard:buttons.length?[buttons]:[]}};
 }
@@ -25,7 +25,8 @@ export async function ownerUpdate(update,config,store,api){
   if(result.changed)await store.flush((chat_id,text)=>api('sendMessage',{chat_id,text}));
   return {ok:true};
  }
- const relevant=cb||['/owner','Новые заказы','Ожидают оплаты','К отправке','Проверить оплату','Все заказы','Повторить уведомления'].includes(input)||input.startsWith('/ship')||input.startsWith('/order ');
+ const shipment=m?.reply_to_message?.from?.is_bot&&m.reply_to_message.text?.match(/^Введите номер ТТН для заказа (TG-\d+) · (\d+)$/);
+ const relevant=shipment||cb||['/owner','Новые заказы','Ожидают оплаты','К отправке','Проверить оплату','Все заказы','Повторить уведомления'].includes(input)||input.startsWith('/ship')||input.startsWith('/order ');
  if(!relevant)return null;
  if(!isOwner(user,config)||chat?.type!=='private'||String(chat.id)!==config.TELEGRAM_OWNER_ID){
   if(cb)await api('answerCallbackQuery',{callback_query_id:cb.id,text:'Нет доступа'});
@@ -34,11 +35,17 @@ export async function ownerUpdate(update,config,store,api){
  if(!config.TELEGRAM_BOT_TOKEN)return {method:'sendMessage',chat_id:chat.id,text:'Меню подготовлено, но TELEGRAM_BOT_TOKEN ещё не настроен на Render.'};
  const sendCard=async o=>{const c=card(o);for(let start=0;start<c.text.length;start+=3500)await api('sendMessage',{chat_id:chat.id,text:c.text.slice(start,start+3500),...(start+3500>=c.text.length?{reply_markup:c.reply_markup}:{})})};
  const flush=()=>store.flush((chat_id,text)=>api('sendMessage',{chat_id,text}));
+ const prompt=(id,v)=>({method:'sendMessage',chat_id:chat.id,text:'Введите номер ТТН для заказа '+id+' · '+v,reply_markup:{force_reply:true,input_field_placeholder:'Номер ТТН'}});
+ if(shipment){
+  if(!/^[A-Za-z0-9 -]{5,40}$/.test(input)||!/[0-9]/.test(input))return prompt(shipment[1],shipment[2]);
+  const result=await store.transition(shipment[1],'ship',Number(shipment[2]),input);
+  await sendCard(result.order);await flush();return {ok:true};
+ }
  if(cb){
   await api('answerCallbackQuery',{callback_query_id:cb.id});
   const match=cb.data?.match(/^o:(confirm|pay|ship|cancel):(TG-\d+):(\d+)$/);if(!match)return {ok:true};
   const [,action,id,v]=match;
-  if(action==='ship')return {method:'sendMessage',chat_id:chat.id,text:`Для отправки введите:\n/ship ${id} ${v} НОМЕР_ТТН\n\nЗамените НОМЕР_ТТН настоящим номером накладной.`};
+  if(action==='ship')return prompt(id,v);
   const result=await store.transition(id,action,Number(v));await sendCard(result.order);await flush();return {ok:true};
  }
  if(input.startsWith('/order ')){const id=input.slice(7).trim();if(/^TG-\d+$/.test(id))await sendCard(await store.get(id));return {ok:true};}
