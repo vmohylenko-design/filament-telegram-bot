@@ -45,6 +45,18 @@ export async function ownerUpdate(update,config,store,api){
    return {method:'sendMessage',chat_id:chat.id,text:question?'Запитання надіслано продавцю.':'Відповідь надіслано покупцю.'};
   }
  }
+ const cancel=cb?.data?.match(/^cancel-(request|yes):(TG-\d+):(\d+)$/);
+ if(cancel&&chat?.type==='private'&&chat.id===user.id){
+  const [,step,id,version]=cancel,order=await store.get(id);
+  if(order.chat!==String(user.id))return {ok:true};
+  await api('answerCallbackQuery',{callback_query_id:cb.id});
+  const contact={text:'💬 Написати продавцю',callback_data:'ask:'+id};
+  if(order.status!==STATUS.confirmed||order.version!==Number(version))return {method:'sendMessage',chat_id:chat.id,text:'Статус: '+order.status+'. Якщо потрібна допомога, напишіть продавцю.',reply_markup:{inline_keyboard:[[contact]]}};
+  if(step==='request')return {method:'sendMessage',chat_id:chat.id,text:'Скасувати '+id+' і звільнити резерв? Якщо ви вже переказали кошти, напишіть продавцю.',reply_markup:{inline_keyboard:[[{text:'Так, скасувати неоплачене замовлення',callback_data:'cancel-yes:'+id+':'+version}],[contact]]}};
+  const result=await store.transition(id,'buyerCancel',Number(version),'',user.id);
+  if(result.changed)await store.flush((chat_id,text)=>api('sendMessage',{chat_id,text}));
+  return {method:'sendMessage',chat_id:chat.id,text:'Статус: '+result.order.status,reply_markup:{inline_keyboard:[[contact]]}};
+ }
  const report=cb?.data?.match(/^buyer-paid:(TG-\d+):(\d+)$/);
  if(report){
   if(chat?.type!=='private'||chat.id!==user.id)return {ok:true};

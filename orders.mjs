@@ -79,7 +79,7 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
   return details.map(([label,value])=>label+': '+value).join('\n');
  }
  async function save(order,update,owner){return locked(async commit=>{
-  const id='TG-'+update.update_id,all=await list(),old=all.find(x=>x.id===id);if(old)return old;
+  const id='TG-'+update.update_id,all=await list(),old=all.find(x=>x.id===id||(order.receipt&&x.chat===String(update.message.chat.id)&&x.items?.[0]?.receipt===order.receipt));if(old)return old;
   if(all.length>=9900)throw Error('ORDER_STORAGE_FULL');
   const {items,total}=validateOrder(order,await catalog());
   const meta=await metadata(),sheet=meta.find(s=>s.title===tab);
@@ -89,12 +89,16 @@ export function createOrderStore(request=sheetsRequest,catalog=readCatalog){
   const row=Math.max(0,...all.map(x=>x.row))+1;
   const description=items.map(x=>x.name.replace(/\n/g,' ')+' × '+x.qty+' = '+x.price*x.qty+' грн').join('\n');
   const outbox=owner?[{chat:String(owner),text:`Новий заказ ${id}, ${total} грн. Откройте /owner.`,key:'owner-new'}]:[];
-  const r=[id,new Date().toISOString(),String(update.message.chat.id),update.message.from?.username||'',order.customer.trim(),order.phone.trim(),order.delivery,order.address.trim(),description,total,STATUS.confirmed,String(order.note||'').slice(0,500),JSON.stringify(items.map(({id,name,price,qty})=>({id,name,price,qty}))), '',0,JSON.stringify(outbox)];
+  const r=[id,new Date().toISOString(),String(update.message.chat.id),update.message.from?.username||'',order.customer.trim(),order.phone.trim(),order.delivery,order.address.trim(),description,total,STATUS.confirmed,String(order.note||'').slice(0,500),JSON.stringify(items.map(({id,name,price,qty},i)=>({id,name,price,qty,...(i===0&&/^[a-f0-9-]{36}$/.test(order.receipt)?{receipt:order.receipt}:{})}))), '',0,JSON.stringify(outbox)];
   await commit([...reservations,write(sheet.sheetId,row,0,r)]);return decode(r,row-1);
  });}
  async function transition(id,action,version,ttn='',reporter=null,owner=null){return locked(async commit=>{
-  const order=await get(id);if(action==='report'&&order.chat!==String(reporter))throw Error('ORDER_ACCESS_DENIED');
+  const order=await get(id);if(['report','buyerCancel'].includes(action)&&order.chat!==String(reporter))throw Error('ORDER_ACCESS_DENIED');
   if(order.version!==version)return {order,changed:false};
+  if(action==='buyerCancel'){
+   if(order.status!==STATUS.confirmed)return {order,changed:false};
+   action='cancel';
+  }
   const next=nextStatus(order.status,action);
   if(!next)return {order,changed:false};
   if(action==='ship'&&!/^[A-Za-z0-9 -]{5,40}$/.test(ttn))throw Error('Вкажіть коректну ТТН (5–40 символів).');

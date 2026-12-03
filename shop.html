@@ -35,6 +35,19 @@ if(!parts[0]||!parts[1])throw Error('Вкажіть прізвище та ім�
 order.customer=parts.filter(Boolean).join(' ');
 if(order.customer.length>100)throw Error('Повне ім’я отримувача має містити до 100 символів.');
 delete order.surname;delete order.givenName;delete order.patronymic;
-const data=JSON.stringify(order);if(new TextEncoder().encode(data).length>4096)throw Error('Забагато позицій або тексту. Скоротіть замовлення.');tg.sendData(data)}catch(err){$('error').textContent=err.message;sending=false;$('send').disabled=false}};
-async function load(){try{const r=await fetch('/api/catalog');if(!r.ok)throw Error();products=await r.json();for(const id of Object.keys(cart)){const p=products.find(p=>p.id===id);if(!p||!p.stock||p.price===null||!Number.isInteger(cart[id]))delete cart[id];else cart[id]=Math.min(cart[id],p.stock)}$('materials').innerHTML=['Усі',...new Set(products.map(p=>family(p)))].map(m=>`<button class="${m==='Усі'?'active':''}">${esc(m)}</button>`).join('');updateSeries();$('loading').style.display='none';save();render()}catch{$('status').innerHTML='Не вдалося завантажити склад. <button onclick="load()">Повторити</button>'}}load();
+const contents=JSON.stringify(order.items);
+let pending=JSON.parse(localStorage.getItem('pending-checkout')||'null');
+if(!pending||pending.contents!==contents)pending={token:crypto.randomUUID(),contents};
+order.receipt=pending.token;
+const data=JSON.stringify(order);if(new TextEncoder().encode(data).length>4096)throw Error('Забагато позицій або тексту. Скоротіть замовлення.');localStorage.setItem('pending-checkout',JSON.stringify(pending));tg.sendData(data)}catch(err){$('error').textContent=err.message;sending=false;$('send').disabled=false}};
+async function load(){try{const r=await fetch('/api/catalog');if(!r.ok)throw Error();products=await r.json();
+const pending=JSON.parse(localStorage.getItem('pending-checkout')||'null');
+if(pending){
+ const check=await fetch('/api/receipt',{method:'POST',headers:{'x-cart-receipt':pending.token}});
+ if(!check.ok)throw Error();
+ if((await check.json()).saved){
+  for(const item of JSON.parse(pending.contents)){const left=(cart[item.id]||0)-item.qty;if(left>0)cart[item.id]=left;else delete cart[item.id]}
+  localStorage.setItem('filament-cart',JSON.stringify(cart));localStorage.removeItem('pending-checkout');
+ }
+}for(const id of Object.keys(cart)){const p=products.find(p=>p.id===id);if(!p||!p.stock||p.price===null||!Number.isInteger(cart[id]))delete cart[id];else cart[id]=Math.min(cart[id],p.stock)}$('materials').innerHTML=['Усі',...new Set(products.map(p=>family(p)))].map(m=>`<button class="${m==='Усі'?'active':''}">${esc(m)}</button>`).join('');updateSeries();$('loading').style.display='none';save();render()}catch{$('status').innerHTML='Не вдалося завантажити склад. <button onclick="load()">Повторити</button>'}}load();
 </script></html>
