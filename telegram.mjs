@@ -17,6 +17,34 @@ export function card(o){
 export async function ownerUpdate(update,config,store,api){
  const cb=update.callback_query,m=update.message,user=cb?.from||m?.from,chat=cb?.message?.chat||m?.chat;
  const input=(m?.text||'').trim();
+ if(chat?.type==='private'&&chat.id===user?.id){
+  const button='💬 Написати продавцю';
+  const ask=cb?.data?.match(/^ask:(TG-\d+)$/);
+  const prompt='Напишіть запитання продавцю';
+  const replyText=m?.reply_to_message?.from?.is_bot?m.reply_to_message.text||'':'';
+  if(input===button||ask||cb?.data==='ask:general'){
+   if(cb)await api('answerCallbackQuery',{callback_query_id:cb.id});
+   return {method:'sendMessage',chat_id:chat.id,text:prompt+(ask?' · '+ask[1]:''),reply_markup:{force_reply:true,input_field_placeholder:'Ваше запитання'}};
+  }
+  const question=replyText.match(/^Напишіть запитання продавцю(?: · (TG-\d+))?$/);
+  const recipient=replyText.match(/^Запитання покупця · ID (\d+)\n/);
+  if(question||recipient&&isOwner(user,config)){
+   if(!input||input.length>3200)return {method:'sendMessage',chat_id:chat.id,text:'Надішліть текст до 3200 символів у відповідь на повідомлення.'};
+   if(question){
+    let context='';
+    if(question[1]){
+     const order=await store.get(question[1]);
+     if(order.chat!==String(chat.id))return {ok:true};
+     context='\nЗамовлення '+order.id+' · '+order.customer;
+    }
+    const name=[user.first_name,user.last_name,user.username?'@'+user.username:''].filter(Boolean).join(' ');
+    await api('sendMessage',{chat_id:config.TELEGRAM_OWNER_ID,text:'Запитання покупця · ID '+chat.id+'\n'+name+context+'\n\n'+input,reply_markup:{force_reply:true,input_field_placeholder:'Відповідь покупцю'}});
+   }else{
+    await api('sendMessage',{chat_id:recipient[1],text:'Відповідь продавця:\n\n'+input,reply_markup:{inline_keyboard:[[{text:button,callback_data:'ask:general'}]]}});
+   }
+   return {method:'sendMessage',chat_id:chat.id,text:question?'Запитання надіслано продавцю.':'Відповідь надіслано покупцю.'};
+  }
+ }
  const report=cb?.data?.match(/^buyer-paid:(TG-\d+):(\d+)$/);
  if(report){
   if(chat?.type!=='private'||chat.id!==user.id)return {ok:true};
