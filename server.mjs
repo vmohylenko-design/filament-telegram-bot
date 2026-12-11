@@ -2,18 +2,13 @@ import {readFile,readdir} from 'node:fs/promises';
 import http from 'node:http';
 import {readCatalog,catalogReply} from './sheets.mjs';
 import {orderStore} from './orders.mjs';
-import {sellerIds,telegramApi,ownerUpdate,isOwner,ownerKeyboard,buyerKeyboard} from './telegram.mjs';
+import {telegramApi,ownerUpdate,isOwner,ownerKeyboard} from './telegram.mjs';
 import { timingSafeEqual } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
-function paymentMessage(order,details){
- const products=order.items.map(item=>{
-  const name=item.name.replace(/\s*\n\s*/g,' ').replace('С катушкой','З котушкою').replace('Без катушки','Без котушки');
-  return name+'\n'+item.qty+' шт. × '+item.price+' грн = '+(item.qty*item.price).toFixed(2).replace(/\.00$/,'')+' грн';
- });
- const payment=details.replace(/^Картка ФОП: ([^\n]+)\n/,'Зробити оплату можна на картку ФОП monobank за номером:\n$1\n\nАбо за реквізитами:\n');
- return ['Замовлення '+order.id+' зарезервовано.',products.join('\n\n'),'Разом до сплати: '+order.total+' грн',payment,'Після переказу натисніть «Я оплатив».','Призначення платежу: '+order.id].join('\n\n');
-}
+const storefront='https://filament24.com.ua/';
+const movedText='Замовляйте філамент на filament24.com.ua. Якщо потрібна допомога з раніше оформленим замовленням, напишіть продавцю.';
+const movedKeyboard={inline_keyboard:[[{text:'🛍 Відкрити Filament24',url:storefront}],[{text:'💬 Написати продавцю',callback_data:'ask:general'}]]};
 function matches(a,b){if(typeof a!=='string'||typeof b!=='string')return false;const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y)}
 const photoDir=new URL('./photos/',import.meta.url);
 const productPhotos=new Set(await readdir(photoDir));
@@ -33,7 +28,9 @@ export function createServer(config=process.env,forward=fetch,store=orderStore){
  const ready=Boolean(config.TELEGRAM_WEBHOOK_SECRET);
  return http.createServer(async(req,res)=>{
   const reply=(status,data)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(data))};
-  if(req.method==='GET'&&['/','/shop'].includes(req.url)){res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer'});return res.end(await readFile(new URL('./shop.html',import.meta.url),'utf8'))}
+  if(req.method==='GET'&&['/','/shop','/shop/'].includes(new URL(req.url,'http://localhost').pathname)){
+   res.writeHead(302,{location:storefront,'cache-control':'no-store','referrer-policy':'no-referrer'});return res.end();
+  }
   if(req.method==='GET'&&req.url.startsWith('/photos/')){
    const file=req.url.slice(8);
    if(!productPhotos.has(file))return reply(404,{});
@@ -62,20 +59,15 @@ export function createServer(config=process.env,forward=fetch,store=orderStore){
    const chat=update.message?.chat;
    if(!chat||chat.type!=='private')return reply(200,{ok:true});
    if(update.message.web_app_data){
-    try{let order;try{order=JSON.parse(update.message.web_app_data.data)}catch{return reply(200,{method:'sendMessage',chat_id:chat.id,text:'Не вдалося прочитати замовлення. Відкрийте магазин знову.'})}
-     if(order?.payer==='company'){
-      if(typeof order.companyName!=='string'||!order.companyName.trim()||order.companyName.length>120||!/^\d{8}$/.test(order.companyCode))throw Error('Перевірте назву організації та код ЄДРПОУ.');
-      order.note=['Юридична особа: '+order.companyName.trim()+' · ЄДРПОУ '+order.companyCode,order.note].filter(Boolean).join('\n');
-     }else{order.note=['Фізична особа',order.note].filter(Boolean).join('\n');}
-     const details=await store.paymentDetails(order.payer);const result=await store.save(order,update,sellerIds(config));if(config.TELEGRAM_BOT_TOKEN)store.flush((chat_id,text)=>api('sendMessage',{chat_id,text})).catch(()=>console.error('NOTIFICATION_PENDING'));return reply(200,{method:'sendMessage',chat_id:chat.id,text:result.status==='Очікує оплати'?paymentMessage(result,details):`Замовлення ${result.id}: ${result.status}`,...(result.status==='Очікує оплати'?{reply_markup:{inline_keyboard:[[{text:'Я оплатив',callback_data:`buyer-paid:${result.id}:${result.version}`}],[{text:'Скасувати замовлення',callback_data:`cancel-request:${result.id}:${result.version}`}],[{text:'💬 Написати продавцю',callback_data:`ask:${result.id}`}]]}}:{})});
-    }catch(e){if(/GOOGLE_|ORDER_|SHEET_|CATALOG_/.test(e.message)){console.error('ORDER_SAVE_FAILED');return reply(503,{error:'Order storage unavailable'})}return reply(200,{method:'sendMessage',chat_id:chat.id,text:e.message||'Перевірте замовлення.'})}
+    return reply(200,{method:'sendMessage',chat_id:chat.id,text:movedText,reply_markup:movedKeyboard});
    }
    const input=(update.message.text||'').trim();
    if(input && !['/start','/help','/shop'].includes(input)){
     try{const rows=await readCatalog();return reply(200,{method:'sendMessage',chat_id:chat.id,text:catalogReply(rows,['📦 Наявність','/catalog'].includes(input)?'':input)})}
     catch(e){console.error('CATALOG_UNAVAILABLE',/^GOOGLE_|^SHEET_|^CATALOG_/.test(e.message)?e.message:'CONNECTION_FAILED');return reply(200,{method:'sendMessage',chat_id:chat.id,text:'Не вдалося перевірити актуальний склад. Спробуйте пізніше. Замовлення не створено.'})}
    }
-   return reply(200,{method:'sendMessage',chat_id:chat.id,reply_markup:isOwner(update.message.from,config)?ownerKeyboard:buyerKeyboard,text:'Вітаємо у Філамент Вінниця! Натисніть «🛍 Відкрити магазин»: оберіть філамент, додайте до кошика та заповніть доставку.'});
+   if(isOwner(update.message.from,config))return reply(200,{method:'sendMessage',chat_id:chat.id,reply_markup:ownerKeyboard,text:'Керування замовленнями. Нові замовлення приймаємо на filament24.com.ua.'});
+   return reply(200,{method:'sendMessage',chat_id:chat.id,text:movedText,reply_markup:movedKeyboard});
   }catch{return reply(503,{error:'Processing unavailable'})}
  });
 }
